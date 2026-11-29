@@ -94,7 +94,7 @@ lib/
     session.js                Signed-in user for server layouts (role guards)
     db/                       Dummy JSON store + seed
     services/                 Business logic: auth, bookings, credits, proposals, admin, instructor, catalog, reports, pricing
-test/api.test.js              23 tests
+test/api.test.js              29 tests
 db/migrations/                Postgres schema (001_init.sql) and its undo
 db/seed.sql                   Postgres demo data, generated from the dummy seed
 scripts/                      reset.js, export-seed-sql.js
