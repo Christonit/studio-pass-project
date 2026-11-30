@@ -273,6 +273,11 @@ button, input, select, textarea { font: inherit; color: inherit; }
 
 /* ---------- Admin reports ---------- */
 .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr)); gap: 12px; }
+.funnel-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.funnel-kpis .kpi { height: 100%; }
+@media (max-width: 720px) {
+  .funnel-kpis { grid-template-columns: repeat(auto-fit, minmax(min(100%, 148px), 1fr)); }
+}
 .kpi { display: grid; gap: 4px; align-content: start; padding: 16px 18px; }
 .kpi-label { font-size: 13px; font-weight: 600; color: var(--muted); }
 .kpi-value { font-family: var(--display); font-size: 32px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
@@ -290,6 +295,14 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .meter span { min-width: 34px; text-align: right; color: var(--ink); }
 .total-row td { font-weight: 700; background: #fbf9f6; }
 .report-table td:first-child { min-width: 170px; }
+.origin-report .table th,
+.origin-report .table td { padding: 8px 8px; }
+.origin-report .report-table td:first-child { min-width: 0; width: 20%; white-space: normal; }
+.origin-report .meter { min-width: 0; }
+.origin-report .meter .bar { flex-basis: 44px; max-width: 72px; }
+@media (max-width: 720px) {
+  .origin-report .table { min-width: 640px; }
+}
 
 @media print {
   .topbar, .foot-note, .no-print, .toasts { display: none !important; }

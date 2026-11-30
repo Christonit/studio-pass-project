@@ -14,6 +14,9 @@ const PERIODS = [
 
 const usd = (n) => `$${Number(n).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 const percent = (n) => (n === null || n === undefined ? '—' : `${Math.round(n)}%`);
+const utilization = (spots, capacity) => (capacity ? Math.round((spots / capacity) * 1000) / 10 : null);
+const FUNNEL_TONE = { approved: 'var(--success)', pending: 'var(--warn)', rejected: 'var(--danger)' };
+const FUNNEL_BADGE = { approved: 'success', pending: 'warn', rejected: 'danger' };
 
 /** Spots-filled bar. The busiest row uses the same orange bar as a "hot" class. */
 function BookingMeter({ bookings, max, busiest }) {
@@ -40,13 +43,13 @@ function Kpi({ label, value, children }) {
 }
 
 /** A thin single-colour meter; orange once it passes the pricing rule's "hot" line. */
-function Meter({ value, hot = 80, label }) {
+function Meter({ value, hot = 80, label, tone }) {
   if (value === null || value === undefined) return <span className="muted">—</span>;
   const width = Math.max(0, Math.min(100, value));
   return (
-    <div className={`meter ${value > hot ? 'hot' : ''}`} title={label}>
+    <div className={`meter ${!tone && value > hot ? 'hot' : ''}`} title={label}>
       <div className="bar" role="img" aria-label={label ?? `${Math.round(value)}%`}>
-        <i style={{ width: `${width}%` }} />
+        <i style={{ width: `${width}%`, ...(tone ? { background: tone } : {}) }} />
       </div>
       <span>{percent(value)}</span>
     </div>
@@ -129,6 +132,17 @@ export default function AdminReportsPage() {
   const maxHourBookings = Math.max(1, ...(report?.peak.by_hour.map((h) => h.bookings) ?? [0]));
   const weekdayTotal = report?.peak.by_weekday.reduce((n, d) => n + d.bookings, 0) ?? 0;
   const hourTotal = report?.peak.by_hour.reduce((n, h) => n + h.bookings, 0) ?? 0;
+  const originTotal = (report?.origins ?? []).reduce(
+    (t, row) => ({
+      sessions: t.sessions + row.sessions,
+      capacity: t.capacity + row.capacity,
+      spots_filled: t.spots_filled + row.spots_filled,
+      attended: t.attended + row.attended,
+      credits: t.credits + row.credits,
+    }),
+    { sessions: 0, capacity: 0, spots_filled: 0, attended: 0, credits: 0 },
+  );
+  const originUtilization = utilization(originTotal.spots_filled, originTotal.capacity);
 
   return (
     <>
@@ -141,7 +155,7 @@ export default function AdminReportsPage() {
           </button>
         }
       >
-        Revenue, class utilization, credits by discipline, peak class times and demand by ZIP code, straight from the booking data. Pick a period to compare.
+        Revenue, class utilization, credits by discipline, peak class times, proposal submissions and demand by ZIP code, straight from the booking data. Pick a period to compare.
       </PageHead>
 
       <div className="tabs no-print" role="tablist" aria-label="Report period">
@@ -407,6 +421,85 @@ export default function AdminReportsPage() {
                 </tr>
               ))}
             </Table>
+          </Section>
+
+          <Section
+            title="Instructor submission funnel"
+            note="Proposals submitted in this period, counted from the day the instructor sent them. Approval rate is approved proposals divided by everything submitted, including ones still waiting for review."
+          >
+            <div className="kpis funnel-kpis" style={{ marginBottom: 16 }}>
+              <Kpi label="Submitted" value={report.funnel.submitted} />
+              <Kpi label="Approved" value={report.funnel.approved} />
+              <Kpi label="Pending" value={report.funnel.pending} />
+              <Kpi label="Rejected" value={report.funnel.rejected} />
+              <Kpi label="Approval rate" value={percent(report.funnel.approval_rate)} />
+            </div>
+            <Table head={[['Status'], ['Proposals', true], ['Share of submissions']]}>
+              {report.funnel.statuses.map((row) => (
+                <tr key={row.status}>
+                  <td>
+                    <span className={`badge ${FUNNEL_BADGE[row.status]}`}>{row.label}</span>
+                  </td>
+                  <td className="num">{row.count}</td>
+                  <td>
+                    <Meter
+                      value={row.share_pct}
+                      tone={row.share_pct ? FUNNEL_TONE[row.status] : undefined}
+                      label={row.share_pct == null ? 'No submissions in this period' : `${row.count} of ${report.funnel.submitted} submitted`}
+                    />
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </Section>
+
+          <Section
+            title="Class performance by scheduling origin"
+            note="Spots filled are reserved seats: booked, attended, or no-show. Actual attendance counts only bookings an instructor has marked attended. Credits are the amount kept after refunds, so a late cancellation still counts and a full refund does not."
+          >
+            <div className="origin-report">
+              <Table
+                head={[
+                  ['Origin'],
+                  ['Sessions', true],
+                  ['Capacity', true],
+                  ['Spots filled', true],
+                  ['Attended', true],
+                  ['Utilization'],
+                  ['Net credits', true],
+                ]}
+              >
+                {report.origins.map((row) => (
+                  <tr key={row.origin}>
+                    <td>
+                      <strong>{row.label}</strong>
+                    </td>
+                    <td className="num">{row.sessions}</td>
+                    <td className="num">{row.capacity}</td>
+                    <td className="num">{row.spots_filled}</td>
+                    <td className="num">{row.attended}</td>
+                    <td>
+                      <Meter value={row.utilization_pct} label={row.capacity ? `${row.spots_filled} of ${row.capacity} spots filled` : 'No sessions held'} />
+                    </td>
+                    <td className="num">{row.credits}</td>
+                  </tr>
+                ))}
+                <tr className="total-row">
+                  <td>Total</td>
+                  <td className="num">{originTotal.sessions}</td>
+                  <td className="num">{originTotal.capacity}</td>
+                  <td className="num">{originTotal.spots_filled}</td>
+                  <td className="num">{originTotal.attended}</td>
+                  <td>
+                    <Meter
+                      value={originUtilization}
+                      label={originTotal.capacity ? `${originTotal.spots_filled} of ${originTotal.capacity} spots filled` : 'No sessions held'}
+                    />
+                  </td>
+                  <td className="num">{originTotal.credits}</td>
+                </tr>
+              </Table>
+            </div>
           </Section>
         </>
       )}
