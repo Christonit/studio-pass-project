@@ -259,6 +259,8 @@ test('reports: totals match the raw data', async () => {
   assert.equal(sum(r.classes, 'taken'), r.summary.visits);
   assert.equal(sum(r.disciplines, 'credits'), r.summary.credits_earned);
   assert.equal(sum(r.disciplines, 'taken'), r.summary.visits);
+  assert.equal(sum(r.peak.by_weekday, 'bookings'), r.summary.visits);
+  assert.equal(sum(r.peak.by_hour, 'bookings'), r.summary.visits);
   assert.equal(sum(r.studios, 'credits'), r.summary.credits_earned);
   assert.equal(sum(r.instructors, 'sessions'), r.summary.sessions_held);
   assert.equal(sum(r.member_zips, 'visits'), r.summary.visits);
@@ -308,6 +310,138 @@ test('reports: credits redeemed match bookings, grouped by discipline', async ()
     }
   }
   assert.ok((await reports.getReports({ days: 'all' })).disciplines.some((d) => d.credits > 0));
+});
+
+const WEEKDAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+function nyWeekdayHour(iso) {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    weekday: 'long',
+    hour: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(new Date(iso));
+  let hour = Number(parts.find((p) => p.type === 'hour').value);
+  if (hour === 24) hour = 0;
+  return { weekday: parts.find((p) => p.type === 'weekday').value, hour };
+}
+
+const hourLabel = (hour) => (hour === 0 ? '12 AM' : hour === 12 ? '12 PM' : hour < 12 ? `${hour} AM` : `${hour - 12} PM`);
+
+function peakFromSessions(days) {
+  const db = getDb();
+  const now = clock.now();
+  const from = days === 'all' ? null : new Date(now.getTime() - Number(days) * 86400_000);
+  const daysCount = new Map(WEEKDAYS.map((label) => [label, 0]));
+  const hours = new Map();
+  for (const s of db.sessions) {
+    const start = new Date(s.starts_at);
+    if (s.status !== 'scheduled' || start > now || (from && start < from)) continue;
+    const taken = db.bookings.filter((b) => b.session_id === s.id && ACTIVE_BOOKING.has(b.status)).length;
+    const { weekday, hour } = nyWeekdayHour(s.starts_at);
+    daysCount.set(weekday, daysCount.get(weekday) + taken);
+    hours.set(hour, (hours.get(hour) ?? 0) + taken);
+  }
+  return { daysCount, hours };
+}
+
+function assertBusiest(rows) {
+  const max = rows.reduce((n, row) => Math.max(n, row.bookings), 0);
+  for (const row of rows) assert.equal(row.busiest, max > 0 && row.bookings === max);
+}
+
+test('reports: peak times match spots taken at the class start, in New York time', async () => {
+  for (const days of ['7', '30', '90', 'all']) {
+    const r = await reports.getReports({ days });
+    const expected = peakFromSessions(days);
+    assert.deepEqual(
+      r.peak.by_weekday.map((d) => d.label),
+      WEEKDAYS,
+    );
+    for (const row of r.peak.by_weekday) assert.equal(row.bookings, expected.daysCount.get(row.label));
+    assert.equal(
+      r.peak.by_weekday.reduce((n, d) => n + d.bookings, 0),
+      r.summary.visits,
+    );
+    assertBusiest(r.peak.by_weekday);
+
+    const hours = [...expected.hours.entries()].sort((a, b) => a[0] - b[0]);
+    assert.deepEqual(
+      r.peak.by_hour.map((h) => h.hour),
+      hours.map(([hour]) => hour),
+    );
+    for (const row of r.peak.by_hour) {
+      assert.equal(row.bookings, expected.hours.get(row.hour));
+      assert.equal(row.label, hourLabel(row.hour));
+      assert.ok(row.hour >= 0 && row.hour <= 23);
+    }
+    assert.equal(
+      r.peak.by_hour.reduce((n, h) => n + h.bookings, 0),
+      r.summary.visits,
+    );
+    assertBusiest(r.peak.by_hour);
+  }
+
+  const before = await reports.getReports({ days: 'all' });
+  for (const b of getDb().bookings) b.created_at = '2020-01-06T08:00:00.000Z';
+  assert.deepEqual((await reports.getReports({ days: 'all' })).peak, before.peak);
+});
+
+test('reports: a known UTC start lands on the New York day and hour', async () => {
+  const db = getDb();
+  for (const s of db.sessions) s.status = 'cancelled';
+  for (const b of db.bookings) b.status = 'cancelled';
+  const [evening, early] = db.sessions;
+  // Thursday 01:00 UTC is Wednesday 8:00 PM Eastern Standard Time.
+  evening.status = 'scheduled';
+  evening.starts_at = '2026-01-15T01:00:00.000Z';
+  // Sunday 05:30 UTC is Sunday 1:30 AM Eastern Daylight Time, so the hour is 1 AM.
+  early.status = 'scheduled';
+  early.starts_at = '2026-11-01T05:30:00.000Z';
+  const [first, second, third, ignored] = db.bookings;
+  first.session_id = evening.id;
+  first.status = 'attended';
+  first.created_at = '2026-01-12T15:00:00.000Z';
+  second.session_id = evening.id;
+  second.status = 'booked';
+  third.session_id = early.id;
+  third.status = 'no_show';
+  ignored.session_id = evening.id;
+  ignored.status = 'cancelled';
+
+  const peak = (await reports.getReports({ days: 'all' })).peak;
+  const day = (label) => peak.by_weekday.find((d) => d.label === label);
+  assert.equal(day('Wednesday').bookings, 2);
+  assert.equal(day('Wednesday').busiest, true);
+  assert.equal(day('Sunday').bookings, 1);
+  assert.equal(day('Sunday').busiest, false);
+  assert.equal(day('Monday').bookings, 0);
+  assert.equal(day('Monday').busiest, false);
+  assert.deepEqual(
+    peak.by_hour.map(({ hour, label, bookings, busiest }) => ({ hour, label, bookings, busiest })),
+    [
+      { hour: 1, label: '1 AM', bookings: 1, busiest: false },
+      { hour: 20, label: '8 PM', bookings: 2, busiest: true },
+    ],
+  );
+});
+
+test('reports: peak times stay safe with no classes and with empty classes', async () => {
+  const db = getDb();
+  for (const b of db.bookings) b.status = 'cancelled';
+  const quiet = await reports.getReports({ days: 'all' });
+  assert.equal(quiet.summary.visits, 0);
+  assert.equal(quiet.peak.by_weekday.length, 7);
+  assert.ok(quiet.peak.by_weekday.every((d) => d.bookings === 0 && d.busiest === false));
+  assert.ok(quiet.peak.by_hour.length > 0);
+  assert.ok(quiet.peak.by_hour.every((h) => h.bookings === 0 && h.busiest === false));
+
+  clock.now = () => new Date('2000-01-01T00:00:00Z');
+  const empty = await reports.getReports({ days: '30' });
+  assert.equal(empty.peak.by_weekday.length, 7);
+  assert.ok(empty.peak.by_weekday.every((d) => d.bookings === 0 && d.busiest === false));
+  assert.deepEqual(empty.peak.by_hour, []);
+  assert.equal(empty.summary.visits, 0);
 });
 
 test('reports: discipline breakdown stays safe when nothing was redeemed', async () => {
