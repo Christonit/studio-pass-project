@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useAttempt } from '@/components/Providers';
-import { Empty, Loading, PageHead } from '@/components/ui';
+import { DisciplineBadge, Empty, Loading, PageHead } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { fmtDate, plural } from '@/lib/client/format';
 
@@ -110,6 +110,7 @@ export default function AdminReportsPage() {
   const s = report?.summary;
   const flagged = report?.classes.filter((c) => c.pricing.action === 'raise' || c.pricing.action === 'lower') ?? [];
   const maxZipVisits = Math.max(1, ...(report?.member_zips.map((z) => z.visits) ?? [0]));
+  const maxDisciplineCredits = Math.max(1, ...(report?.disciplines.map((d) => d.credits) ?? [0]));
 
   return (
     <>
@@ -122,7 +123,7 @@ export default function AdminReportsPage() {
           </button>
         }
       >
-        Revenue, class utilization and demand by ZIP code, straight from the booking data. Pick a period to compare.
+        Revenue, class utilization, credits by discipline and demand by ZIP code, straight from the booking data. Pick a period to compare.
       </PageHead>
 
       <div className="tabs no-print" role="tablist" aria-label="Report period">
@@ -199,6 +200,35 @@ export default function AdminReportsPage() {
                   <td className="num">{c.credit_cost}</td>
                   <td>
                     <PricingBadge row={c} rule={report.pricing_rule} />
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </Section>
+
+          <Section
+            title="Credits by discipline"
+            note="Net credits redeemed on held sessions in this period: credits spent minus refunds. A late cancellation still counts, because those credits were kept."
+          >
+            <Table
+              head={[['Discipline'], ['Sessions', true], ['Spots taken', true], ['Credits', true], ['Share of credits']]}
+              empty={!report.disciplines.length && <Empty title="No classes held in this period">Try a longer period.</Empty>}
+            >
+              {report.disciplines.map((d) => (
+                <tr key={d.discipline}>
+                  <td>
+                    <DisciplineBadge discipline={d.discipline} />
+                  </td>
+                  <td className="num">{d.sessions}</td>
+                  <td className="num">{d.taken}</td>
+                  <td className="num">{d.credits}</td>
+                  <td>
+                    <div className="meter share" title={`${d.credits} of ${s.credits_earned} credits`}>
+                      <div className="bar" role="img" aria-label={`${percent(d.share_pct)} of credits redeemed`}>
+                        <i style={{ width: `${(d.credits / maxDisciplineCredits) * 100}%` }} />
+                      </div>
+                      <span>{percent(d.share_pct)}</span>
+                    </div>
                   </td>
                 </tr>
               ))}

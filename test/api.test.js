@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 
 process.env.STUDIOPASS_PERSIST = '0';
 const { getDb, resetDb, byId, userByEmail } = await import('../lib/server/db/store.js');
-const { clock, DEMO_PASSWORD } = await import('../lib/server/config.js');
+const { clock, DEMO_PASSWORD, DISCIPLINES } = await import('../lib/server/config.js');
 const { handler, sessionCookie } = await import('../lib/server/http.js');
 const auth = await import('../lib/server/services/auth.js');
 const bookings = await import('../lib/server/services/bookings.js');
@@ -15,6 +15,7 @@ const proposals = await import('../lib/server/services/proposals.js');
 const admin = await import('../lib/server/services/admin.js');
 const instructor = await import('../lib/server/services/instructor.js');
 const reports = await import('../lib/server/services/reports.js');
+const { ACTIVE_BOOKING } = await import('../lib/server/services/present.js');
 const { pricingSignal } = await import('../lib/server/services/pricing.js');
 
 beforeEach(() => {
@@ -256,11 +257,71 @@ test('reports: totals match the raw data', async () => {
   // Every breakdown adds back up to the headline numbers.
   const sum = (rows, k) => rows.reduce((n, x) => n + x[k], 0);
   assert.equal(sum(r.classes, 'taken'), r.summary.visits);
+  assert.equal(sum(r.disciplines, 'credits'), r.summary.credits_earned);
+  assert.equal(sum(r.disciplines, 'taken'), r.summary.visits);
   assert.equal(sum(r.studios, 'credits'), r.summary.credits_earned);
   assert.equal(sum(r.instructors, 'sessions'), r.summary.sessions_held);
   assert.equal(sum(r.member_zips, 'visits'), r.summary.visits);
   assert.equal(sum(r.packages, 'revenue_usd'), r.summary.revenue_usd);
   assert.ok(r.summary.fill_pct > 0 && r.summary.fill_pct <= 100);
+});
+
+// Rebuild net credits from bookings, independent of getReports, for one period.
+function creditsByDiscipline(days) {
+  const db = getDb();
+  const now = clock.now();
+  const from = days === 'all' ? null : new Date(now.getTime() - Number(days) * 86400_000);
+  const classes = new Map(db.classes.map((c) => [c.id, c]));
+  const out = new Map();
+  for (const s of db.sessions) {
+    const start = new Date(s.starts_at);
+    if (s.status !== 'scheduled' || start > now || (from && start < from)) continue;
+    const discipline = classes.get(s.class_id).discipline;
+    const rows = db.bookings.filter((b) => b.session_id === s.id);
+    const cur = out.get(discipline) ?? { sessions: 0, taken: 0, credits: 0 };
+    cur.sessions += 1;
+    cur.taken += rows.filter((b) => ACTIVE_BOOKING.has(b.status)).length;
+    cur.credits += rows.reduce((n, b) => n + b.credits_spent - b.refunded_credits, 0);
+    out.set(discipline, cur);
+  }
+  return out;
+}
+
+test('reports: credits redeemed match bookings, grouped by discipline', async () => {
+  const share = (part, whole) => (whole ? Math.round((part / whole) * 1000) / 10 : null);
+  for (const days of ['7', '30', 'all']) {
+    const r = await reports.getReports({ days });
+    const expected = creditsByDiscipline(days);
+    const total = [...expected.values()].reduce((n, row) => n + row.credits, 0);
+    assert.equal(r.disciplines.length, expected.size);
+    assert.equal(r.disciplines.reduce((n, d) => n + d.credits, 0), r.summary.credits_earned);
+    for (let i = 1; i < r.disciplines.length; i++) {
+      assert.ok(r.disciplines[i - 1].credits >= r.disciplines[i].credits);
+    }
+    for (const row of r.disciplines) {
+      assert.ok(DISCIPLINES.includes(row.discipline));
+      const exp = expected.get(row.discipline);
+      assert.equal(row.sessions, exp.sessions);
+      assert.equal(row.taken, exp.taken);
+      assert.equal(row.credits, exp.credits);
+      assert.equal(row.share_pct, share(exp.credits, total));
+    }
+  }
+  assert.ok((await reports.getReports({ days: 'all' })).disciplines.some((d) => d.credits > 0));
+});
+
+test('reports: discipline breakdown stays safe when nothing was redeemed', async () => {
+  const db = getDb();
+  for (const b of db.bookings) b.refunded_credits = b.credits_spent;
+  const zero = await reports.getReports({ days: 'all' });
+  assert.equal(zero.summary.credits_earned, 0);
+  assert.ok(zero.disciplines.length > 0);
+  assert.ok(zero.disciplines.every((d) => d.credits === 0 && d.share_pct === null && d.sessions > 0));
+
+  clock.now = () => new Date('2000-01-01T00:00:00Z');
+  const empty = await reports.getReports({ days: '30' });
+  assert.deepEqual(empty.disciplines, []);
+  assert.equal(empty.summary.credits_earned, 0);
 });
 
 test('reports: a new purchase shows up as revenue; bad periods are rejected', async () => {
