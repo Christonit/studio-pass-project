@@ -17,6 +17,7 @@ const instructor = await import('../lib/server/services/instructor.js');
 const reports = await import('../lib/server/services/reports.js');
 const { ACTIVE_BOOKING } = await import('../lib/server/services/present.js');
 const { pricingSignal } = await import('../lib/server/services/pricing.js');
+const seed = await import('../lib/server/db/seed.js');
 
 beforeEach(() => {
   clock.now = () => new Date();
@@ -478,4 +479,24 @@ test('pricing rule: >80% full three sessions in a row suggests +1 credit', () =>
   assert.equal(pricingSignal([0.9, 0.8, 0.95]).action, 'keep'); // exactly 80% is not "more than"
   assert.equal(pricingSignal([0.3, 0.2, 0.1]).action, 'lower');
   assert.equal(pricingSignal([0.9, 0.9]).action, 'wait');
+});
+
+test('seed: class times are New York times even on a UTC server', () => {
+  const { buildSeed } = seed;
+  const nyTime = (iso) =>
+    new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+  const original = process.env.TZ;
+  try {
+    for (const tz of ['UTC', 'America/New_York', 'Asia/Tokyo']) {
+      process.env.TZ = tz; // like Railway (UTC) vs a laptop in New York
+      const db = buildSeed(new Date('2026-11-29T03:30:00Z')); // 10:30 pm in New York, already the 29th in UTC
+      const sunrise = db.classes.find((c) => c.title === 'Sunrise Vinyasa');
+      const times = db.sessions.filter((s) => s.class_id === sunrise.id).map((s) => nyTime(s.starts_at));
+      assert.ok(times.length > 0);
+      for (const t of times) assert.match(t, /^(Mon|Wed|Fri) 7:00 AM$/, `server TZ=${tz}`);
+    }
+  } finally {
+    if (original === undefined) delete process.env.TZ;
+    else process.env.TZ = original;
+  }
 });
