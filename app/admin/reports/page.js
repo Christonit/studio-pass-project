@@ -1,7 +1,7 @@
 'use client';
 import { useEffect, useState } from 'react';
 import { useAttempt } from '@/components/Providers';
-import { Empty, Loading, PageHead } from '@/components/ui';
+import { DisciplineBadge, Empty, Loading, PageHead } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { fmtDate, plural } from '@/lib/client/format';
 
@@ -14,6 +14,20 @@ const PERIODS = [
 
 const usd = (n) => `$${Number(n).toLocaleString(undefined, { maximumFractionDigits: 0 })}`;
 const percent = (n) => (n === null || n === undefined ? '—' : `${Math.round(n)}%`);
+
+/** Spots-filled bar. The busiest row uses the same orange bar as a "hot" class. */
+function BookingMeter({ bookings, max, busiest }) {
+  const width = max > 0 ? Math.max(0, Math.min(100, (bookings / max) * 100)) : 0;
+  const label = busiest ? `Busiest, ${bookings} spots filled` : `${bookings} spots filled`;
+  return (
+    <div className={`meter ${busiest ? 'hot' : ''}`} title={label}>
+      <div className="bar" role="img" aria-label={label}>
+        <i style={{ width: `${width}%` }} />
+      </div>
+      <span>{bookings}</span>
+    </div>
+  );
+}
 
 function Kpi({ label, value, children }) {
   return (
@@ -110,6 +124,11 @@ export default function AdminReportsPage() {
   const s = report?.summary;
   const flagged = report?.classes.filter((c) => c.pricing.action === 'raise' || c.pricing.action === 'lower') ?? [];
   const maxZipVisits = Math.max(1, ...(report?.member_zips.map((z) => z.visits) ?? [0]));
+  const maxDisciplineCredits = Math.max(1, ...(report?.disciplines.map((d) => d.credits) ?? [0]));
+  const maxWeekdayBookings = Math.max(1, ...(report?.peak.by_weekday.map((d) => d.bookings) ?? [0]));
+  const maxHourBookings = Math.max(1, ...(report?.peak.by_hour.map((h) => h.bookings) ?? [0]));
+  const weekdayTotal = report?.peak.by_weekday.reduce((n, d) => n + d.bookings, 0) ?? 0;
+  const hourTotal = report?.peak.by_hour.reduce((n, h) => n + h.bookings, 0) ?? 0;
 
   return (
     <>
@@ -122,7 +141,7 @@ export default function AdminReportsPage() {
           </button>
         }
       >
-        Revenue, class utilization and demand by ZIP code, straight from the booking data. Pick a period to compare.
+        Revenue, class utilization, credits by discipline, peak class times and demand by ZIP code, straight from the booking data. Pick a period to compare.
       </PageHead>
 
       <div className="tabs no-print" role="tablist" aria-label="Report period">
@@ -203,6 +222,88 @@ export default function AdminReportsPage() {
                 </tr>
               ))}
             </Table>
+          </Section>
+
+          <Section
+            title="Credits by discipline"
+            note="Net credits redeemed on held sessions in this period: credits spent minus refunds. A late cancellation still counts, because those credits were kept."
+          >
+            <Table
+              head={[['Discipline'], ['Sessions', true], ['Spots taken', true], ['Credits', true], ['Share of credits']]}
+              empty={!report.disciplines.length && <Empty title="No classes held in this period">Try a longer period.</Empty>}
+            >
+              {report.disciplines.map((d) => (
+                <tr key={d.discipline}>
+                  <td>
+                    <DisciplineBadge discipline={d.discipline} />
+                  </td>
+                  <td className="num">{d.sessions}</td>
+                  <td className="num">{d.taken}</td>
+                  <td className="num">{d.credits}</td>
+                  <td>
+                    <div className="meter share" title={`${d.credits} of ${s.credits_earned} credits`}>
+                      <div className="bar" role="img" aria-label={`${percent(d.share_pct)} of credits redeemed`}>
+                        <i style={{ width: `${(d.credits / maxDisciplineCredits) * 100}%` }} />
+                      </div>
+                      <span>{percent(d.share_pct)}</span>
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </Table>
+          </Section>
+
+          <Section
+            title="Peak class days and hours"
+            note="Spots filled by the day and hour the class starts, in New York time. A 6:30 p.m. class counts toward 6 PM. This is when the class happened, not when the member clicked Book."
+          >
+            <div className="report-grid">
+              <Table head={[['Day'], ['Spots filled']]}>
+                {report.peak.by_weekday.map((d) => (
+                  <tr key={d.label}>
+                    <td>
+                      <strong>{d.label}</strong>
+                      {d.busiest && (
+                        <span className="badge orange" style={{ marginLeft: 8 }}>
+                          Busiest
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <BookingMeter bookings={d.bookings} max={maxWeekdayBookings} busiest={d.busiest} />
+                    </td>
+                  </tr>
+                ))}
+                <tr className="total-row">
+                  <td>Total</td>
+                  <td className="num">{weekdayTotal}</td>
+                </tr>
+              </Table>
+              <Table
+                head={[['Hour'], ['Spots filled']]}
+                empty={!report.peak.by_hour.length && <Empty title="No classes held in this period">Try a longer period.</Empty>}
+              >
+                {report.peak.by_hour.map((h) => (
+                  <tr key={h.hour}>
+                    <td>
+                      <strong>{h.label}</strong>
+                      {h.busiest && (
+                        <span className="badge orange" style={{ marginLeft: 8 }}>
+                          Busiest
+                        </span>
+                      )}
+                    </td>
+                    <td>
+                      <BookingMeter bookings={h.bookings} max={maxHourBookings} busiest={h.busiest} />
+                    </td>
+                  </tr>
+                ))}
+                <tr className="total-row">
+                  <td>Total</td>
+                  <td className="num">{hourTotal}</td>
+                </tr>
+              </Table>
+            </div>
           </Section>
 
           <div className="report-grid">
