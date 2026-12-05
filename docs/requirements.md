@@ -44,6 +44,7 @@ Replace paper sign-ins, spreadsheets and generic calendars with one system for b
 |----|-------------|--------|
 | R1 | Reports: revenue, class utilization, no-shows, studios, instructors, demand by member ZIP; period filter; printable | Done (Admin → Reports) |
 | R2 | Rule-based pricing: more than 80% full for three sessions in a row → raise by one credit; under 40% → flag for a lower price | Suggested on the Reports page; not applied automatically yet (`lib/server/services/pricing.js`) |
+| R3 (P-01) | Dynamic pricing by fill: admins (class form) and instructors (proposal form) set tiers like "50% full → 7 credits, 80% full → 10 credits"; the next booking pays the tier for how full the session is at that moment; a session price override still wins | Done (`lib/server/services/pricing.js`, `components/PriceTiers.js`) |
 
 ### Planned for weeks 5–6 (not built yet)
 - Real database (Supabase/Postgres) and real authentication (hashed passwords, signed sessions).

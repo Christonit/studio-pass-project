@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useAttempt } from '@/components/Providers';
 import { DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, StatusBadge } from '@/components/ui';
+import { describeTiers, PriceTierFields, tiersFromForm } from '@/components/PriceTiers';
 import { api } from '@/lib/client/api';
 import { credits, fmtDate, fmtDateTime, fromLocalInput, toLocalInput } from '@/lib/client/format';
 
@@ -34,8 +35,10 @@ export default function ProposalsPage() {
   async function submit(e) {
     e.preventDefault();
     const f = Object.fromEntries(new FormData(e.currentTarget));
+    const price_tiers = tiersFromForm(f);
     const body = {
       ...f,
+      price_tiers,
       location_id: Number(f.location_id),
       duration_min: Number(f.duration_min),
       capacity: Number(f.capacity),
@@ -93,7 +96,7 @@ export default function ProposalsPage() {
                 <input className="input" type="number" name="capacity" min={1} max={meta.rules.maxCapacity} defaultValue={12} required />
               </label>
               <label className="field">
-                <span>Price (credits)</span>
+                <span>Base price (credits)</span>
                 <input className="input" type="number" name="credit_cost" min={1} max={meta.rules.maxCredits} defaultValue={2} required />
               </label>
               <label className="field">
@@ -104,6 +107,7 @@ export default function ProposalsPage() {
                   />
                 </select>
               </label>
+              <PriceTierFields maxCredits={meta.rules.maxCredits} />
               <label className="field full">
                 <span>First session</span>
                 <input className="input" type="datetime-local" name="first_session_at" required defaultValue={defaults.first} min={defaults.min} />
@@ -146,6 +150,12 @@ export default function ProposalsPage() {
                     <dd>
                       {p.duration_min} min · {p.capacity} spots · {credits(p.credit_cost)}
                     </dd>
+                    {p.price_tiers?.length > 0 && (
+                      <>
+                        <dt>Dynamic pricing</dt>
+                        <dd>{describeTiers(p.price_tiers)}</dd>
+                      </>
+                    )}
                     <dt>Submitted</dt>
                     <dd>{fmtDate(p.created_at)}</dd>
                   </dl>

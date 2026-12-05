@@ -839,3 +839,140 @@ test('schedule: an approved proposal runs for the proposed weeks only', async ()
   schedule.rollSessions({ force: true });
   assert.equal(getDb().sessions.filter((s) => s.class_id === class_id).length, count);
 });
+
+// --- Dynamic pricing ----------------------------------------------------------
+
+const { migrate, SCHEMA_VERSION } = await import('../lib/server/db/migrations.js');
+
+/** A fresh 10-spot class (5 credits, 7 from 50% full, 10 from 80%) with one session a week out. */
+async function tieredSession(tiers = [{ at_percent: 50, credits: 7 }, { at_percent: 80, credits: 10 }]) {
+  const c = await admin.createClass(boss(), {
+    title: 'Surge Spin', discipline: 'Spin', level: 'Beginner', location_id: 1,
+    duration_min: 45, capacity: 10, credit_cost: 5, instructor_email: 'sam@studiopass.test', price_tiers: tiers,
+  });
+  const s = await admin.addSession(c.id, { starts_at: new Date(Date.now() + 7 * DAY).toISOString() });
+  return { c, s };
+}
+
+let memberSeq = 0;
+async function richMember() {
+  memberSeq++;
+  await auth.signup({ name: `Rider ${memberSeq}`, email: `rider${memberSeq}@x.test`, password: 'pass', zip: '11211' });
+  const u = userByEmail(`rider${memberSeq}@x.test`);
+  await credits.purchasePackage(u, getDb().credit_packages.find((p) => p.credits === 40).id);
+  return u;
+}
+
+test('P-01 dynamic pricing: price changes only once the fill rule is met', async () => {
+  const { s } = await tieredSession();
+  const paid = [];
+  for (let i = 0; i < 10; i++) {
+    const m = await richMember();
+    const quoted = (await catalog.getSession(s.id)).credits;
+    const { booking } = await bookings.bookSession(m, s.id);
+    assert.equal(booking.credits_spent, quoted, 'charged what was quoted');
+    paid.push(booking.credits_spent);
+  }
+  // Spots 1–5 below 50% → base 5; spots 6–8 at 50–79% → 7; spots 9–10 at 80%+ → 10.
+  assert.deepEqual(paid, [5, 5, 5, 5, 5, 7, 7, 7, 10, 10]);
+  for (const m of getDb().users.filter((u) => u.role === 'member')) assert.equal(m.credits, ledgerSum(m.email));
+});
+
+test('dynamic pricing: a class with no tiers keeps a flat price at any fill', async () => {
+  const { s } = await tieredSession([]);
+  const paid = [];
+  for (let i = 0; i < 9; i++) paid.push((await bookings.bookSession(await richMember(), s.id)).booking.credits_spent);
+  assert.ok(paid.every((p) => p === 5));
+});
+
+test('dynamic pricing: a cancellation below the tier brings the lower price back; refunds return what was paid', async () => {
+  const { s } = await tieredSession();
+  const riders = [];
+  for (let i = 0; i < 6; i++) riders.push({ m: await richMember(), b: null });
+  for (const r of riders) r.b = (await bookings.bookSession(r.m, s.id)).booking;
+  assert.equal((await catalog.getSession(s.id)).credits, 7); // 6/10 booked
+  const last = riders.at(-1);
+  assert.equal(last.b.credits_spent, 7);
+  const res = await bookings.cancelBooking(last.m, last.b.id);
+  assert.equal(res.refunded, 7);
+  await bookings.cancelBooking(riders[0].m, riders[0].b.id); // 4/10 booked now
+  const view = await catalog.getSession(s.id);
+  assert.equal(view.credits, 5);
+  assert.equal(view.price_source, 'base');
+  assert.deepEqual(view.next_price, { at_percent: 50, credits: 7, after_bookings: 1 });
+});
+
+test('dynamic pricing: an admin price override wins over the tiers', async () => {
+  const { s } = await tieredSession();
+  for (let i = 0; i < 8; i++) await bookings.bookSession(await richMember(), s.id);
+  assert.equal((await catalog.getSession(s.id)).credits, 10);
+  const updated = await admin.updateSession(s.id, { credit_override: 3 });
+  assert.equal(updated.credits, 3);
+  assert.equal(updated.price_source, 'override');
+  assert.equal((await bookings.bookSession(await richMember(), s.id)).booking.credits_spent, 3);
+});
+
+test('dynamic pricing: members see the next price step; none past the last reachable tier', async () => {
+  const { s } = await tieredSession([{ at_percent: 50, credits: 7 }, { at_percent: 99, credits: 12 }]);
+  let view = await catalog.getSession(s.id);
+  assert.equal(view.price_source, 'base');
+  assert.deepEqual(view.next_price, { at_percent: 50, credits: 7, after_bookings: 5 });
+  for (let i = 0; i < 5; i++) await bookings.bookSession(await richMember(), s.id);
+  view = await catalog.getSession(s.id);
+  assert.equal(view.price_source, 'tier');
+  assert.deepEqual(view.price_tier, { at_percent: 50, credits: 7 });
+  // 99% of 10 spots needs all 10 booked, which can never be the price of a spot.
+  assert.equal(view.next_price, null);
+});
+
+test('dynamic pricing: tiers are validated and sorted; editing a class can add or clear them', async () => {
+  const base = {
+    title: 'Tier Test', discipline: 'HIIT', level: 'Beginner', location_id: 1,
+    duration_min: 45, capacity: 10, credit_cost: 2, instructor_email: 'jordan@studiopass.test',
+  };
+  const bad = [
+    [{ at_percent: 100, credits: 5 }], // a full session can't be booked
+    [{ at_percent: 0, credits: 5 }],
+    [{ at_percent: 50, credits: 0 }],
+    [{ at_percent: 50, credits: 21 }],
+    [{ at_percent: 50, credits: 3 }, { at_percent: 50, credits: 4 }],
+    [{ at_percent: 50.5, credits: 3 }],
+    [{ at_percent: '', credits: 3 }],
+    Array.from({ length: 6 }, (_, i) => ({ at_percent: 10 + i, credits: 3 })),
+    'cheap',
+  ];
+  for (const price_tiers of bad) await rejects(admin.createClass(boss(), { ...base, price_tiers }), 400);
+  const c = await admin.createClass(boss(), { ...base, price_tiers: [{ at_percent: '80', credits: '6' }, { at_percent: 40, credits: 4 }] });
+  assert.deepEqual(c.price_tiers, [{ at_percent: 40, credits: 4 }, { at_percent: 80, credits: 6 }]);
+  assert.deepEqual((await admin.updateClass(c.id, { title: 'Renamed' })).price_tiers, c.price_tiers, 'untouched when not sent');
+  assert.deepEqual((await admin.updateClass(c.id, { price_tiers: [] })).price_tiers, []);
+});
+
+test('dynamic pricing: an instructor proposes tiers and the approved class keeps them', async () => {
+  const coach = await auth.signup({ name: 'Tier Coach', email: 'tiercoach@x.test', password: 'pass', zip: '11211', role: 'instructor' });
+  const price_tiers = [{ at_percent: 50, credits: 3 }, { at_percent: 80, credits: 4 }];
+  const p = await proposals.createProposal(coach, {
+    title: 'Busy Barre', discipline: 'Barre', level: 'Beginner', location_id: 1, duration_min: 50, capacity: 10, credit_cost: 2,
+    first_session_at: new Date(Date.now() + 3 * DAY).toISOString(), weekly_repeats: 2, price_tiers,
+  });
+  assert.deepEqual(p.price_tiers, price_tiers);
+  const { class_id } = await proposals.approveProposal(boss(), p.id);
+  assert.deepEqual(byId('classes', class_id).price_tiers, price_tiers);
+});
+
+test('migration: data saved before dynamic pricing is upgraded without losing anything', () => {
+  const db = structuredClone(getDb());
+  delete db.meta.schema_version;
+  for (const c of db.classes) delete c.price_tiers;
+  for (const p of db.proposals) delete p.price_tiers;
+  const before = JSON.stringify({ users: db.users, bookings: db.bookings, sessions: db.sessions, tx: db.credit_transactions });
+  assert.deepEqual(migrate(db), [1, 2]);
+  assert.equal(db.meta.schema_version, SCHEMA_VERSION);
+  assert.ok(db.classes.every((c) => Array.isArray(c.price_tiers)));
+  assert.ok(db.proposals.every((p) => Array.isArray(p.price_tiers)));
+  assert.equal(JSON.stringify({ users: db.users, bookings: db.bookings, sessions: db.sessions, tx: db.credit_transactions }), before);
+  assert.deepEqual(migrate(db), [], 'running again changes nothing');
+  // Seeded data already has the latest shape, including the Power Flow demo tiers.
+  assert.equal(getDb().meta.schema_version, SCHEMA_VERSION);
+  assert.equal(getDb().classes.find((c) => c.title === 'Power Flow').price_tiers.length, 2);
+});

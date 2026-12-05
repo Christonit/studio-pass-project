@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAttempt, useDialog, useToast } from '@/components/Providers';
 import { DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, StatusBadge } from '@/components/ui';
+import { describeTiers, PriceTierFields, tiersFromForm } from '@/components/PriceTiers';
 import { api } from '@/lib/client/api';
 import { credits, fmtDateTime, fromLocalInput, plural, toLocalInput } from '@/lib/client/format';
 
@@ -14,9 +15,12 @@ function scheduleBody(f) {
   if (!days.length && !f.schedule_time) return null;
   return { days, time: f.schedule_time, until: f.schedule_until || null };
 }
-const classBody = (f) => {
+const classBody = (form) => {
+  const f = { ...form };
+  const price_tiers = tiersFromForm(f);
   const body = {
     ...f,
+    price_tiers,
     location_id: num(f.location_id),
     duration_min: num(f.duration_min),
     capacity: num(f.capacity),
@@ -136,7 +140,9 @@ export default function AdminClassesPage() {
       <label className="field">
         <span>Base price (credits)</span>
         <input className="input" type="number" name="credit_cost" min={1} max={meta.rules.maxCredits} required defaultValue={c.credit_cost ?? 2} />
+        <small>Price until a dynamic tier kicks in.</small>
       </label>
+      <PriceTierFields tiers={c.price_tiers ?? []} maxCredits={meta.rules.maxCredits} />
       <fieldset className="field full schedule-fields">
         <span>Repeats every week on</span>
         <div className="weekday-picker">
@@ -209,7 +215,7 @@ export default function AdminClassesPage() {
             placeholder={`${c.credit_cost} (class price)`}
             defaultValue={s.credit_override ?? ''}
           />
-          <small>Leave blank to use the class price.</small>
+          <small>Leave blank to use the class price{c.price_tiers?.length ? ' and its dynamic tiers' : ''}. An override replaces both.</small>
         </label>
       </div>
     );
@@ -369,6 +375,7 @@ export default function AdminClassesPage() {
                   <strong>{c.title}</strong>
                   <span>
                     {c.instructor.name} · {c.location.neighborhood} · {credits(c.credit_cost)}
+                    {c.price_tiers.length > 0 && ` → ${credits(c.price_tiers.at(-1).credits)}`}
                   </span>
                 </span>
                 {c.status === 'archived' ? <StatusBadge status="archived" /> : <span className="badge">{c.upcoming_sessions} upcoming</span>}
@@ -382,7 +389,7 @@ export default function AdminClassesPage() {
             <Empty title="Pick a class" />
           ) : (
             <div className="stack">
-              <form className="card stack" key={`${cls.id}-${cls.title}-${cls.status}-${JSON.stringify(cls.schedule)}`} onSubmit={saveClass}>
+              <form className="card stack" key={`${cls.id}-${cls.title}-${cls.status}-${JSON.stringify(cls.schedule)}-${JSON.stringify(cls.price_tiers)}`} onSubmit={saveClass}>
                 <div className="card-head" style={{ margin: 0 }}>
                   <div className="row" style={{ gap: 8 }}>
                     <h2>{cls.title}</h2>
@@ -404,10 +411,11 @@ export default function AdminClassesPage() {
                   ) : (
                     <span className="badge orange">No weekly schedule</span>
                   )}
+                  {cls.price_tiers.length > 0 && <span className="badge teal">Dynamic: {describeTiers(cls.price_tiers)}</span>}
                 </div>
                 {classFields(cls)}
                 <div className="row">
-                  <span className="muted small">Price changes apply to new bookings only.</span>
+                  <span className="muted small">Price changes apply to new bookings only; members keep what they paid.</span>
                   <span className="spacer" />
                   <button className="btn btn-primary">Save changes</button>
                 </div>
@@ -451,7 +459,12 @@ export default function AdminClassesPage() {
                                 {s.booked} / {s.capacity}
                               </td>
                               <td className="nowrap">
-                                {credits(s.credits)} {s.credit_override !== null && <span className="badge orange">override</span>}
+                                {credits(s.credits)} {s.price_source === 'override' && <span className="badge orange">override</span>}
+                                {s.price_source === 'tier' && (
+                                  <span className="badge teal" title={`${s.price_tier.at_percent}%+ full`}>
+                                    dynamic
+                                  </span>
+                                )}
                               </td>
                               <td>
                                 <StatusBadge status={s.status === 'cancelled' ? 'cancelled' : past ? 'done' : 'scheduled'} />

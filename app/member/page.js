@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSession } from '@/components/AppShell';
 import { useAttempt, useDialog, useToast } from '@/components/Providers';
 import {
-  CapacityBar, DayLabel, DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, PriceTag,
+  CapacityBar, DayLabel, DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, PriceTag, priceNote,
 } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { credits, fmtDateTime, fmtTime, groupByDay } from '@/lib/client/format';
@@ -98,6 +98,14 @@ export default function FindClassesPage() {
             <dt>Price</dt>
             <dd>
               {credits(s.credits)} · balance after: {credits(after)}
+              {s.price_source === 'tier' && (
+                <>
+                  <br />
+                  <span className="muted small">
+                    High-demand price: this class is {s.price_tier.at_percent}%+ booked (usually {credits(s.base_credits)}).
+                  </span>
+                </>
+              )}
             </dd>
           </dl>
           <p className="muted small">Cancel at least {meta?.rules.lateCancelHours ?? 12} hours before class for a full refund.</p>
@@ -266,6 +274,7 @@ function SessionRow({ s, canAfford, onBook }) {
           </span>
         </div>
         <CapacityBar session={s} />
+        {priceNote(s) && <p className="price-note">{priceNote(s)}</p>}
       </div>
       <div className="act">
         <PriceTag session={s} />

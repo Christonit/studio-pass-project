@@ -138,6 +138,13 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .weekday-picker input:checked + span { background: var(--teal-soft); border-color: var(--teal); color: var(--teal-dark); }
 .weekday-picker input:focus-visible + span { box-shadow: 0 0 0 3px var(--teal-soft); border-color: var(--teal); }
+/* Dynamic pricing tiers */
+.price-tiers { border: 0; padding: 0; margin: 0; min-width: 0; }
+.tier-rows { display: grid; gap: 8px; }
+.tier-row { display: grid; grid-template-columns: minmax(52px, 76px) auto minmax(52px, 76px) auto 32px; align-items: center; gap: 8px; justify-content: start; }
+.tier-row .input { width: 100%; }
+.tier-row .btn { padding-inline: 0; width: 32px; justify-content: center; }
+.tier-preview { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 4px; }
 @media (max-width: 560px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
 .filters { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
 .filters-range { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 200px)) 1fr; gap: 12px; align-items: end; }
@@ -172,6 +179,8 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .session .act { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
 .session .price { font-family: var(--display); font-weight: 700; font-size: 17px; white-space: nowrap; }
 .session .price s { color: var(--faint); font-weight: 500; font-size: 14px; margin-right: 4px; }
+.session .price.surge { color: var(--orange-dark); }
+.price-note { margin-top: 6px; font-size: 12px; color: var(--orange-dark); }
 @media (max-width: 640px) {
   .session { grid-template-columns: minmax(0, 1fr) auto; gap: 10px 14px; padding: 14px; }
   .session .what { grid-column: 1 / -1; grid-row: 2; }
@@ -276,7 +285,30 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .demo-user .info { flex: 1; min-width: 0; }
 .demo-user .info strong { display: block; font-size: 14px; }
 .demo-user .info span { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
-.group-label { font-size: 12px; font-weight: 700; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin: 14px 0 6px; }
+/* Floating "Available users" button + dialog on the sign-in page. */
+.fab { position: fixed; right: 24px; bottom: 24px; z-index: 50; width: 52px; height: 52px; border-radius: 50%; border: 0; display: grid; place-items: center; background: var(--teal); color: #fff; cursor: pointer; box-shadow: 0 6px 20px rgba(31, 42, 48, 0.25); transition: background 0.15s, transform 0.15s; }
+.fab.fab-raised { bottom: 84px; }
+.fab:hover { background: var(--teal-dark); transform: translateY(-1px); }
+.fab:focus-visible { outline: 3px solid var(--teal-soft); outline-offset: 2px; }
+.fab::after { content: attr(data-tooltip); position: absolute; right: calc(100% + 10px); top: 50%; transform: translateY(-50%); background: var(--ink); color: #fff; font-size: 12px; font-weight: 600; white-space: nowrap; padding: 5px 9px; border-radius: 7px; box-shadow: 0 4px 12px rgba(31, 42, 48, 0.2); }
+.demo-dialog { width: min(560px, calc(100vw - 32px)); height: min(640px, calc(100dvh - 32px)); }
+.demo-dialog[open] { display: flex; flex-direction: column; }
+.demo-dialog-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; padding: 20px 22px 0; }
+.demo-dialog-head p { margin: 4px 0 0; }
+.demo-dialog-controls { padding: 14px 22px 12px; display: grid; gap: 10px; border-bottom: 1px solid var(--line); }
+.demo-dialog-controls .tabs { margin: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.demo-dialog-controls .tabs button { padding: 7px 8px; }
+.demo-dialog-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 22px 20px; }
+.demo-empty { text-align: center; padding: 32px 0; }
+.icon-btn { border: 0; background: transparent; color: var(--muted); width: 34px; height: 34px; border-radius: 8px; display: grid; place-items: center; cursor: pointer; flex-shrink: 0; }
+.icon-btn:hover { background: var(--surface-2); color: var(--ink); }
+@media (max-width: 560px) {
+  .fab { right: 16px; bottom: 16px; }
+  .fab.fab-raised { bottom: 76px; }
+  .demo-dialog-head, .demo-dialog-controls, .demo-dialog-body { padding-left: 16px; padding-right: 16px; }
+  .demo-dialog-controls .tabs button { font-size: 13px; padding: 7px 4px; }
+  .demo-dialog-controls .tabs .count { margin-left: 4px; }
+}
 @media (max-width: 860px) {
   .landing { grid-template-columns: minmax(0, 1fr); }
   .landing-hero { padding: 32px 20px; gap: 24px; }
