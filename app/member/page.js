@@ -4,13 +4,16 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSession } from '@/components/AppShell';
 import { useAttempt, useDialog, useToast } from '@/components/Providers';
 import {
-  CapacityBar, DayLabel, DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, PriceTag,
+  CapacityBar, DayLabel, DisciplineBadge, Empty, LevelBadge, Loading, Options, PageHead, PriceTag, priceNote,
 } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { credits, fmtDateTime, fmtTime, groupByDay } from '@/lib/client/format';
 
-const DEFAULT_FILTERS = { q: '', discipline: '', level: '', zip: '', days: '7' };
-const WHEN = [['1', 'Next 24 hours'], ['7', 'Next 7 days'], ['14', 'Next 2 weeks'], ['', 'Everything']];
+const DEFAULT_FILTERS = { q: '', discipline: '', level: '', zip: '', days: '7', from: '', to: '' };
+const WHEN = [['1', 'Next 24 hours'], ['7', 'Next 7 days'], ['14', 'Next 2 weeks'], ['', 'Everything'], ['dates', 'Pick dates…']];
+
+const pad = (n) => String(n).padStart(2, '0');
+const dateInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 
 export default function FindClassesPage() {
   const { user, setBalance } = useSession();
@@ -31,7 +34,12 @@ export default function FindClassesPage() {
   const load = useCallback(async () => {
     if (!filters) return;
     const zipOk = !filters.zip || /^\d{5}$/.test(filters.zip);
-    const qs = new URLSearchParams(Object.entries(filters).filter(([k, v]) => v && (k !== 'zip' || zipOk)));
+    const dates = filters.days === 'dates';
+    const qs = new URLSearchParams(
+      Object.entries(filters).filter(
+        ([k, v]) => v && (k !== 'zip' || zipOk) && (dates || (k !== 'from' && k !== 'to')),
+      ),
+    );
     window.history.replaceState(null, '', `?${qs}`);
     const data = await attempt(() => api(`/sessions?${qs}`));
     if (data) setSessions(data);
@@ -43,6 +51,14 @@ export default function FindClassesPage() {
   }, [load]);
 
   const set = (key) => (e) => setFilters((f) => ({ ...f, [key]: e.target.value }));
+  const setWhen = (e) => {
+    const days = e.target.value;
+    setFilters((f) => (days === 'dates' && !f.from ? { ...f, days, from: dateInput(new Date()), to: '' } : { ...f, days }));
+  };
+  const setFrom = (e) => {
+    const from = e.target.value;
+    setFilters((f) => ({ ...f, from, to: f.to && from && f.to < from ? from : f.to }));
+  };
 
   async function book(sessionId) {
     const s = await attempt(() => api(`/sessions/${sessionId}`));
@@ -82,6 +98,14 @@ export default function FindClassesPage() {
             <dt>Price</dt>
             <dd>
               {credits(s.credits)} · balance after: {credits(after)}
+              {s.price_source === 'tier' && (
+                <>
+                  <br />
+                  <span className="muted small">
+                    High-demand price: this class is {s.price_tier.at_percent}%+ booked (usually {credits(s.base_credits)}).
+                  </span>
+                </>
+              )}
             </dd>
           </dl>
           <p className="muted small">Cancel at least {meta?.rules.lateCancelHours ?? 12} hours before class for a full refund.</p>
@@ -98,6 +122,10 @@ export default function FindClassesPage() {
   }
 
   if (!filters || !meta) return <Loading />;
+
+  const today = dateInput(new Date());
+  const horizon = dateInput(new Date(Date.now() + meta.rules.scheduleAheadDays * 86400_000));
+  const beyondHorizon = filters.days === 'dates' && filters.from > horizon;
 
   return (
     <>
@@ -137,13 +165,34 @@ export default function FindClassesPage() {
         </label>
         <label className="field">
           <span>When</span>
-          <select className="select" value={filters.days} onChange={set('days')}>
+          <select className="select" value={filters.days} onChange={setWhen}>
             <Options list={WHEN} />
           </select>
         </label>
         <button type="button" className="btn btn-ghost" onClick={() => setFilters(DEFAULT_FILTERS)}>
           Clear
         </button>
+        {filters.days === 'dates' && (
+          <div className="filters-range full">
+            <label className="field">
+              <span>From</span>
+              <input className="input" type="date" min={today} value={filters.from} onChange={setFrom} />
+            </label>
+            <label className="field">
+              <span>To</span>
+              <input
+                className="input"
+                type="date"
+                min={filters.from || today}
+                value={filters.to}
+                onChange={set('to')}
+              />
+            </label>
+            <p className="muted small">
+              Leave “To” empty to see a single day. Classes are scheduled up to {meta.rules.scheduleAheadDays} days ahead.
+            </p>
+          </div>
+        )}
         <datalist id="zip-list">
           {[...new Set(meta.locations.flatMap((l) => [l.zip, ...l.zip_tags]))].map((z) => (
             <option key={z} value={z} />
@@ -154,7 +203,14 @@ export default function FindClassesPage() {
       {!sessions ? (
         <Loading>Loading classes…</Loading>
       ) : !sessions.length ? (
-        <Empty title="No classes match">Try another ZIP code, level or a longer date range.</Empty>
+        beyondHorizon ? (
+          <Empty title="Not on the schedule yet">
+            Classes are added {meta.rules.scheduleAheadDays} days ahead, so nothing is bookable for these dates yet. Check
+            back closer to the day.
+          </Empty>
+        ) : (
+          <Empty title="No classes match">Try another ZIP code, level or a longer date range.</Empty>
+        )
       ) : (
         <>
           <p className="muted small" style={{ marginBottom: 12 }}>
@@ -218,6 +274,7 @@ function SessionRow({ s, canAfford, onBook }) {
           </span>
         </div>
         <CapacityBar session={s} />
+        {priceNote(s) && <p className="price-note">{priceNote(s)}</p>}
       </div>
       <div className="act">
         <PriceTag session={s} />

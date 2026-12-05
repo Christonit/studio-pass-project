@@ -36,13 +36,25 @@ export function CapacityBar({ session: s }) {
 }
 
 export function PriceTag({ session: s }) {
-  const overridden = s.credit_override !== null && s.credit_override !== undefined && s.credit_override !== s.base_credits;
+  const changed = s.credits !== s.base_credits;
+  const surge = s.price_source === 'tier';
   return (
-    <span className="price">
-      {overridden && <s>{s.base_credits}</s>}
+    <span className={`price ${surge ? 'surge' : ''}`} title={surge ? `High demand: ${s.price_tier.at_percent}%+ booked` : undefined}>
+      {changed && <s>{s.base_credits}</s>}
       {credits(s.credits)}
     </span>
   );
+}
+
+/** One line about dynamic pricing for members, or null: why it costs more now, or when it will. */
+export function priceNote(s) {
+  if (s.price_source === 'override' || s.spots_left === 0) return null;
+  if (s.next_price) {
+    const n = s.next_price.after_bookings;
+    return `Goes up to ${credits(s.next_price.credits)} after ${n === 1 ? 'the next booking' : `${n} more bookings`}`;
+  }
+  if (s.price_source === 'tier') return `High-demand price (${s.price_tier.at_percent}%+ booked)`;
+  return null;
 }
 
 export function DayLabel({ iso }) {

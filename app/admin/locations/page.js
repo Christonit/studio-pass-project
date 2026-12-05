@@ -4,6 +4,18 @@ import { useAttempt, useDialog } from '@/components/Providers';
 import { Empty, Loading, PageHead } from '@/components/ui';
 import { api } from '@/lib/client/api';
 import { plural } from '@/lib/client/format';
+import ZipPicker, { knownZips } from '@/components/ZipPicker';
+
+/** Suggestions for single-ZIP fields; pair with list="known-zips". */
+function ZipDatalist({ known }) {
+  return (
+    <datalist id="known-zips">
+      {known.map((k) => (
+        <option key={k.zip} value={k.zip} label={k.label} />
+      ))}
+    </datalist>
+  );
+}
 
 function ZipChips({ zips }) {
   return zips.length ? (
@@ -19,7 +31,7 @@ function ZipChips({ zips }) {
   );
 }
 
-function LocationFields({ l = {} }) {
+function LocationFields({ l = {}, known }) {
   return (
     <div className="form-grid">
       <label className="field full">
@@ -32,17 +44,18 @@ function LocationFields({ l = {} }) {
       </label>
       <label className="field">
         <span>Main ZIP</span>
-        <input className="input" name="zip" required pattern="\d{5}" inputMode="numeric" maxLength={5} defaultValue={l.zip ?? ''} />
+        <input className="input" name="zip" required pattern="\d{5}" inputMode="numeric" maxLength={5} list="known-zips" defaultValue={l.zip ?? ''} />
       </label>
       <label className="field full">
         <span>Address</span>
         <input className="input" name="address" maxLength={120} defaultValue={l.address ?? ''} />
       </label>
-      <label className="field full">
+      <div className="field full">
         <span>ZIP tags</span>
-        <input className="input" name="zip_tags" defaultValue={(l.zip_tags ?? []).join(', ')} placeholder="11211, 11249" />
-        <small>Nearby ZIP codes, separated by commas.</small>
-      </label>
+        <ZipPicker name="zip_tags" defaultValue={l.zip_tags ?? []} known={known} />
+        <small>Nearby ZIP codes. Pick one already in use or type a new one and press Enter.</small>
+      </div>
+      <ZipDatalist known={known} />
     </div>
   );
 }
@@ -62,31 +75,33 @@ export default function AdminLocationsPage() {
     load();
   }, [load]);
 
+  const known = knownZips(locations ?? [], instructors ?? []);
+
   async function addLocation() {
-    const form = await ask({ title: 'Add location', body: <LocationFields />, confirm: 'Add location' });
+    const form = await ask({ title: 'Add location', body: <LocationFields known={known} />, confirm: 'Add location' });
     if (form && (await attempt(() => api('/admin/locations', { method: 'POST', body: form }), 'Location added.'))) load();
   }
 
   async function editLocation(l) {
-    const form = await ask({ title: `Edit ${l.name}`, body: <LocationFields l={l} />, confirm: 'Save' });
+    const form = await ask({ title: `Edit ${l.name}`, body: <LocationFields l={l} known={known} />, confirm: 'Save' });
     if (form && (await attempt(() => api(`/admin/locations/${l.id}`, { method: 'PATCH', body: form }), 'Location saved.'))) load();
   }
 
   async function editInstructor(i) {
-    const studioZips = [...new Set(locations.map((l) => l.zip))];
     const form = await ask({
       title: `ZIP tags for ${i.name}`,
       body: (
         <>
           <label className="field">
             <span>Home ZIP</span>
-            <input className="input" name="zip" required pattern="\d{5}" inputMode="numeric" maxLength={5} defaultValue={i.zip} />
+            <input className="input" name="zip" required pattern="\d{5}" inputMode="numeric" maxLength={5} list="known-zips" defaultValue={i.zip} />
           </label>
-          <label className="field">
+          <div className="field">
             <span>Teaches in</span>
-            <input className="input" name="zip_tags" defaultValue={i.zip_tags.join(', ')} />
-            <small>Comma-separated. Studio ZIPs: {studioZips.join(', ')}</small>
-          </label>
+            <ZipPicker name="zip_tags" defaultValue={i.zip_tags} known={known} />
+            <small>Pick ZIPs already in use (studios list first) or type a new one and press Enter.</small>
+          </div>
+          <ZipDatalist known={known} />
         </>
       ),
       confirm: 'Save tags',

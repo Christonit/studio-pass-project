@@ -118,10 +118,14 @@ The `db/` folder sets up a real, free Postgres database with the same tables and
 | File | What it does |
 |------|--------------|
 | [`db/migrations/001_init.sql`](db/migrations/001_init.sql) | Creates all 8 tables, constraints, indexes and row level security. Run once on an empty database. |
+| [`db/migrations/002_dynamic_pricing.sql`](db/migrations/002_dynamic_pricing.sql) | Adds `price_tiers` to classes and proposals (dynamic pricing). Only adds columns; existing rows keep their data. |
 | [`db/seed.sql`](db/seed.sql) | Optional demo data (the same accounts, classes and bookings as the app). Run after the migration. |
 | [`db/migrations/001_init_down.sql`](db/migrations/001_init_down.sql) | Undo: **drops every StudioPass table and its data.** |
+| [`db/migrations/002_dynamic_pricing_down.sql`](db/migrations/002_dynamic_pricing_down.sql) | Undo 002: drops the price tiers. |
+| [`db/migrations/003_class_schedules.sql`](db/migrations/003_class_schedules.sql) | Adds `classes.schedule` (weekly schedule) and fills it in for existing classes from their sessions. |
+| [`db/migrations/003_class_schedules_down.sql`](db/migrations/003_class_schedules_down.sql) | Undo 003: drops the schedules. |
 
-Both files run inside a transaction, so a failure leaves the database unchanged. They were tested on PostgreSQL 17.
+Each file runs inside a transaction, so a failure leaves the database unchanged. They were tested on PostgreSQL 17.
 
 **Supabase** (free tier): create a project → **SQL Editor** → **New query** → paste `001_init.sql` → **Run**. Then do the same with `seed.sql`.
 
@@ -129,9 +133,11 @@ Both files run inside a transaction, so a failure leaves the database unchanged.
 
 ```bash
 export DATABASE_URL="paste-the-url-here"
-npm run db:migrate   # create the tables
+npm run db:migrate   # create the tables, or apply only the migrations this database hasn't had yet
 npm run db:seed      # load the demo data
 ```
+
+`db:migrate` records what it applied in a `schema_migrations` table and skips those next time, so it is safe to run on a database that already has data (a database created before this table existed counts as having 001).
 
 `npm run db:reset` drops everything, re-creates the tables and re-seeds. `npm run db:down` drops everything. This works with Supabase too (use its connection string from **Connect**).
 
@@ -139,4 +145,5 @@ Notes:
 
 - **Seed dates** are fixed when the file is generated. Run `npm run db:seed-sql` to regenerate `db/seed.sql` with fresh "five days back, nine days ahead" dates before a demo, then load it into an empty database (run the down + up migration first to clear it).
 - **Row level security** is on with no policies. On Supabase this stops the public REST API (anon key) from reading the plain-text passwords. Connect the app with the database connection string instead; the owner role ignores RLS. It has no effect on Railway.
+- **The JSON store migrates itself.** `lib/server/db/migrations.js` mirrors the SQL migrations for `data/db.json`: when the app loads an older file it backs it up to `data/db.v<N>.backup.json` and upgrades it in place, keeping every row.
 - **The app doesn't use Postgres yet.** It still reads `data/db.json`. To switch, rewrite the services in `lib/server/services/` to query Postgres (for example with the `postgres` npm package and `DATABASE_URL`) instead of `getDb()`. They're already `async`, so the API routes and pages don't change. Book, cancel and change should then run in one SQL transaction so the capacity and credit checks can't race.

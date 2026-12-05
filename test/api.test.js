@@ -127,6 +127,39 @@ test('capacity is enforced', async () => {
   await rejects(bookings.bookSession(taylor(), s.id), 409);
 });
 
+test('cannot book two classes that overlap in time', async () => {
+  const me = taylor();
+  const s1 = openSession({ notBookedBy: me });
+  await bookings.bookSession(me, s1.id);
+  // A different class starting halfway through s1.
+  const cls = getDb().classes.find((c) => c.id !== s1.class_id && c.status === 'active');
+  const start = new Date(s1.starts_at).getTime() + 30 * 60_000;
+  const s2 = { id: 999_001, class_id: cls.id, starts_at: new Date(start).toISOString(), status: 'scheduled', capacity: 10, credit_override: null };
+  getDb().sessions.push(s2);
+  await rejects(bookings.bookSession(me, s2.id), 409);
+
+  // Back-to-back is fine.
+  const dur = byId('classes', s1.class_id).duration_min;
+  s2.starts_at = new Date(new Date(s1.starts_at).getTime() + dur * 60_000).toISOString();
+  await bookings.bookSession(me, s2.id);
+});
+
+test('seed: no member has overlapping active bookings', () => {
+  const db = getDb();
+  const span = (b) => {
+    const s = byId('sessions', b.session_id);
+    const t = new Date(s.starts_at).getTime();
+    return [t, t + byId('classes', s.class_id).duration_min * 60_000];
+  };
+  const active = db.bookings.filter((b) => b.status !== 'cancelled');
+  for (const a of active) for (const b of active) {
+    if (a.id >= b.id || a.member_email !== b.member_email) continue;
+    const [as, ae] = span(a);
+    const [bs, be] = span(b);
+    assert.ok(!(as < be && bs < ae), `${a.member_email}: bookings ${a.id} and ${b.id} overlap`);
+  }
+});
+
 test('cancel 12h+ before refunds; late cancel does not', async () => {
   const me = taylor();
   const b1 = await bookings.bookSession(me, openSession({ notBookedBy: me }).id);
@@ -176,6 +209,23 @@ test('filter by discipline, level and ZIP tag', async () => {
   assert.ok(yoga.length && yoga.every((s) => s.class.discipline === 'Yoga' && s.class.level === 'Beginner'));
   const byTag = await catalog.searchSessions({ zip: '11249' });
   assert.ok(byTag.length && byTag.every((s) => s.location.neighborhood === 'Williamsburg'));
+});
+
+test('filter by a date range of studio days', async () => {
+  const { studioDate } = await import('../lib/server/time.js');
+  const all = await catalog.searchSessions({});
+  const day = studioDate(all[all.length - 1].starts_at);
+  const oneDay = await catalog.searchSessions({ from: day });
+  assert.ok(oneDay.length && oneDay.every((s) => studioDate(s.starts_at) === day));
+  assert.deepEqual(oneDay, await catalog.searchSessions({ from: day, to: day, days: '1' })); // range wins over days
+
+  const first = studioDate(all[0].starts_at);
+  const range = await catalog.searchSessions({ from: first, to: day });
+  assert.equal(range.length, all.length);
+
+  await rejects(catalog.searchSessions({ from: day, to: first }), 400);
+  await rejects(catalog.searchSessions({ from: '12/25/2026' }), 400);
+  assert.equal((await catalog.searchSessions({ from: '2099-01-25' })).length, 0);
 });
 
 // --- Proposals + admin ----------------------------------------------------------------
@@ -691,4 +741,238 @@ test('seed: class times are New York times even on a UTC server', () => {
     if (original === undefined) delete process.env.TZ;
     else process.env.TZ = original;
   }
+});
+
+// --- Weekly schedules ---------------------------------------------------------
+
+const schedule = await import('../lib/server/services/schedule.js');
+const DAY = 86400_000;
+const upcomingOf = (classId) =>
+  getDb().sessions.filter((s) => s.class_id === classId && s.status === 'scheduled' && new Date(s.starts_at) > clock.now());
+const nyClock = (iso) =>
+  new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
+test('schedule: members still see classes weeks after the data was seeded', async () => {
+  const later = new Date(Date.now() + 30 * DAY);
+  clock.now = () => later;
+  assert.equal((await catalog.searchSessions({ days: 7 })).length, 0); // nothing rolled yet
+  schedule.rollSessions({ force: true });
+  const week = await catalog.searchSessions({ days: 7 });
+  assert.ok(week.length >= 8, `expected a full week of classes, got ${week.length}`);
+  const sunrise = getDb().classes.find((c) => c.title === 'Sunrise Vinyasa');
+  for (const s of upcomingOf(sunrise.id)) assert.match(nyClock(s.starts_at), /^(Mon|Wed|Fri) 7:00 AM$/);
+  const last = upcomingOf(sunrise.id).map((s) => s.starts_at).sort().at(-1);
+  assert.ok(new Date(last) - later <= 15 * DAY);
+});
+
+test('schedule: rolling twice adds nothing and a cancelled session is not put back', async () => {
+  const later = new Date(Date.now() + 10 * DAY);
+  clock.now = () => later;
+  schedule.rollSessions({ force: true });
+  const count = getDb().sessions.length;
+  assert.equal(schedule.rollSessions({ force: true }), 0);
+  assert.equal(getDb().sessions.length, count);
+  const next = getDb().sessions.find((s) => new Date(s.starts_at) > later && s.status === 'scheduled');
+  await admin.cancelSession(next.id, { reason: 'Studio closed' });
+  schedule.rollSessions({ force: true });
+  const sameDay = getDb().sessions.filter((s) => s.class_id === next.class_id && s.starts_at === next.starts_at);
+  assert.equal(sameDay.length, 1);
+  assert.equal(sameDay[0].status, 'cancelled');
+});
+
+test('schedule: archived classes stop getting sessions', async () => {
+  const sunrise = getDb().classes.find((c) => c.title === 'Sunrise Vinyasa');
+  await admin.updateClass(sunrise.id, { status: 'archived' });
+  const before = getDb().sessions.filter((s) => s.class_id === sunrise.id).length;
+  clock.now = () => new Date(Date.now() + 20 * DAY);
+  schedule.rollSessions({ force: true });
+  assert.equal(getDb().sessions.filter((s) => s.class_id === sunrise.id).length, before);
+});
+
+test('schedule: data saved before schedules existed gets one inferred from its sessions', async () => {
+  for (const c of getDb().classes) delete c.schedule;
+  const later = new Date(Date.now() + 25 * DAY);
+  clock.now = () => later;
+  schedule.rollSessions({ force: true });
+  const power = getDb().classes.find((c) => c.title === 'Power Flow');
+  assert.deepEqual(power.schedule.days, [2, 4, 6]);
+  assert.equal(power.schedule.time, '18:30');
+  assert.ok(upcomingOf(power.id).length >= 5);
+  const barre = getDb().classes.find((c) => c.title === 'Barre Burn'); // came from a 12-week proposal
+  assert.match(barre.schedule.until, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('schedule: admin creates a weekly class and members can book it right away', async () => {
+  const c = await admin.createClass(boss(), {
+    title: 'Dance Cardio', discipline: 'Dance', level: 'Beginner', location_id: 2,
+    duration_min: 45, capacity: 20, credit_cost: 2, instructor_email: 'priya@studiopass.test',
+    schedule: { days: [2, 4], time: '19:15' },
+  });
+  assert.deepEqual(c.schedule, { days: [2, 4], time: '19:15', until: null });
+  const found = await catalog.searchSessions({ class_id: c.id, days: 14 });
+  assert.ok(found.length >= 3);
+  for (const s of found) assert.match(nyClock(s.starts_at), /^(Tue|Thu) 7:15 PM$/);
+  await rejects(admin.createClass(boss(), { ...c, location_id: 2, instructor_email: 'priya@studiopass.test', schedule: { days: [], time: '19:15' } }), 400);
+  await rejects(admin.createClass(boss(), { ...c, location_id: 2, instructor_email: 'priya@studiopass.test', schedule: { days: [1], time: '25:00' } }), 400);
+});
+
+test('schedule: changing the days fills the new days without doubling existing ones', async () => {
+  const yin = getDb().classes.find((c) => c.title === 'Restorative Yin'); // Sun + Wed
+  await admin.updateClass(yin.id, { schedule: { days: [0, 3, 5], time: '19:30' } });
+  const days = upcomingOf(yin.id).map((s) => nyClock(s.starts_at).slice(0, 3));
+  assert.ok(days.includes('Fri'));
+  const perDay = new Map();
+  for (const s of upcomingOf(yin.id)) {
+    const d = new Date(s.starts_at).toLocaleDateString('en-US', { timeZone: 'America/New_York' });
+    perDay.set(d, (perDay.get(d) ?? 0) + 1);
+  }
+  assert.ok([...perDay.values()].every((n) => n === 1));
+});
+
+test('schedule: an approved proposal runs for the proposed weeks only', async () => {
+  const p = getDb().proposals.find((x) => x.status === 'pending');
+  const { class_id } = await proposals.approveProposal(boss(), p.id);
+  const cls = byId('classes', class_id);
+  assert.ok(cls.schedule.until);
+  const count = getDb().sessions.filter((s) => s.class_id === class_id).length;
+  clock.now = () => new Date(Date.now() + (p.weekly_repeats + 2) * 7 * DAY);
+  schedule.rollSessions({ force: true });
+  assert.equal(getDb().sessions.filter((s) => s.class_id === class_id).length, count);
+});
+
+// --- Dynamic pricing ----------------------------------------------------------
+
+const { migrate, SCHEMA_VERSION } = await import('../lib/server/db/migrations.js');
+
+/** A fresh 10-spot class (5 credits, 7 from 50% full, 10 from 80%) with one session a week out. */
+async function tieredSession(tiers = [{ at_percent: 50, credits: 7 }, { at_percent: 80, credits: 10 }]) {
+  const c = await admin.createClass(boss(), {
+    title: 'Surge Spin', discipline: 'Spin', level: 'Beginner', location_id: 1,
+    duration_min: 45, capacity: 10, credit_cost: 5, instructor_email: 'sam@studiopass.test', price_tiers: tiers,
+  });
+  const s = await admin.addSession(c.id, { starts_at: new Date(Date.now() + 7 * DAY).toISOString() });
+  return { c, s };
+}
+
+let memberSeq = 0;
+async function richMember() {
+  memberSeq++;
+  await auth.signup({ name: `Rider ${memberSeq}`, email: `rider${memberSeq}@x.test`, password: 'pass', zip: '11211' });
+  const u = userByEmail(`rider${memberSeq}@x.test`);
+  await credits.purchasePackage(u, getDb().credit_packages.find((p) => p.credits === 40).id);
+  return u;
+}
+
+test('P-01 dynamic pricing: price changes only once the fill rule is met', async () => {
+  const { s } = await tieredSession();
+  const paid = [];
+  for (let i = 0; i < 10; i++) {
+    const m = await richMember();
+    const quoted = (await catalog.getSession(s.id)).credits;
+    const { booking } = await bookings.bookSession(m, s.id);
+    assert.equal(booking.credits_spent, quoted, 'charged what was quoted');
+    paid.push(booking.credits_spent);
+  }
+  // Spots 1–5 below 50% → base 5; spots 6–8 at 50–79% → 7; spots 9–10 at 80%+ → 10.
+  assert.deepEqual(paid, [5, 5, 5, 5, 5, 7, 7, 7, 10, 10]);
+  for (const m of getDb().users.filter((u) => u.role === 'member')) assert.equal(m.credits, ledgerSum(m.email));
+});
+
+test('dynamic pricing: a class with no tiers keeps a flat price at any fill', async () => {
+  const { s } = await tieredSession([]);
+  const paid = [];
+  for (let i = 0; i < 9; i++) paid.push((await bookings.bookSession(await richMember(), s.id)).booking.credits_spent);
+  assert.ok(paid.every((p) => p === 5));
+});
+
+test('dynamic pricing: a cancellation below the tier brings the lower price back; refunds return what was paid', async () => {
+  const { s } = await tieredSession();
+  const riders = [];
+  for (let i = 0; i < 6; i++) riders.push({ m: await richMember(), b: null });
+  for (const r of riders) r.b = (await bookings.bookSession(r.m, s.id)).booking;
+  assert.equal((await catalog.getSession(s.id)).credits, 7); // 6/10 booked
+  const last = riders.at(-1);
+  assert.equal(last.b.credits_spent, 7);
+  const res = await bookings.cancelBooking(last.m, last.b.id);
+  assert.equal(res.refunded, 7);
+  await bookings.cancelBooking(riders[0].m, riders[0].b.id); // 4/10 booked now
+  const view = await catalog.getSession(s.id);
+  assert.equal(view.credits, 5);
+  assert.equal(view.price_source, 'base');
+  assert.deepEqual(view.next_price, { at_percent: 50, credits: 7, after_bookings: 1 });
+});
+
+test('dynamic pricing: an admin price override wins over the tiers', async () => {
+  const { s } = await tieredSession();
+  for (let i = 0; i < 8; i++) await bookings.bookSession(await richMember(), s.id);
+  assert.equal((await catalog.getSession(s.id)).credits, 10);
+  const updated = await admin.updateSession(s.id, { credit_override: 3 });
+  assert.equal(updated.credits, 3);
+  assert.equal(updated.price_source, 'override');
+  assert.equal((await bookings.bookSession(await richMember(), s.id)).booking.credits_spent, 3);
+});
+
+test('dynamic pricing: members see the next price step; none past the last reachable tier', async () => {
+  const { s } = await tieredSession([{ at_percent: 50, credits: 7 }, { at_percent: 99, credits: 12 }]);
+  let view = await catalog.getSession(s.id);
+  assert.equal(view.price_source, 'base');
+  assert.deepEqual(view.next_price, { at_percent: 50, credits: 7, after_bookings: 5 });
+  for (let i = 0; i < 5; i++) await bookings.bookSession(await richMember(), s.id);
+  view = await catalog.getSession(s.id);
+  assert.equal(view.price_source, 'tier');
+  assert.deepEqual(view.price_tier, { at_percent: 50, credits: 7 });
+  // 99% of 10 spots needs all 10 booked, which can never be the price of a spot.
+  assert.equal(view.next_price, null);
+});
+
+test('dynamic pricing: tiers are validated and sorted; editing a class can add or clear them', async () => {
+  const base = {
+    title: 'Tier Test', discipline: 'HIIT', level: 'Beginner', location_id: 1,
+    duration_min: 45, capacity: 10, credit_cost: 2, instructor_email: 'jordan@studiopass.test',
+  };
+  const bad = [
+    [{ at_percent: 100, credits: 5 }], // a full session can't be booked
+    [{ at_percent: 0, credits: 5 }],
+    [{ at_percent: 50, credits: 0 }],
+    [{ at_percent: 50, credits: 21 }],
+    [{ at_percent: 50, credits: 3 }, { at_percent: 50, credits: 4 }],
+    [{ at_percent: 50.5, credits: 3 }],
+    [{ at_percent: '', credits: 3 }],
+    Array.from({ length: 6 }, (_, i) => ({ at_percent: 10 + i, credits: 3 })),
+    'cheap',
+  ];
+  for (const price_tiers of bad) await rejects(admin.createClass(boss(), { ...base, price_tiers }), 400);
+  const c = await admin.createClass(boss(), { ...base, price_tiers: [{ at_percent: '80', credits: '6' }, { at_percent: 40, credits: 4 }] });
+  assert.deepEqual(c.price_tiers, [{ at_percent: 40, credits: 4 }, { at_percent: 80, credits: 6 }]);
+  assert.deepEqual((await admin.updateClass(c.id, { title: 'Renamed' })).price_tiers, c.price_tiers, 'untouched when not sent');
+  assert.deepEqual((await admin.updateClass(c.id, { price_tiers: [] })).price_tiers, []);
+});
+
+test('dynamic pricing: an instructor proposes tiers and the approved class keeps them', async () => {
+  const coach = await auth.signup({ name: 'Tier Coach', email: 'tiercoach@x.test', password: 'pass', zip: '11211', role: 'instructor' });
+  const price_tiers = [{ at_percent: 50, credits: 3 }, { at_percent: 80, credits: 4 }];
+  const p = await proposals.createProposal(coach, {
+    title: 'Busy Barre', discipline: 'Barre', level: 'Beginner', location_id: 1, duration_min: 50, capacity: 10, credit_cost: 2,
+    first_session_at: new Date(Date.now() + 3 * DAY).toISOString(), weekly_repeats: 2, price_tiers,
+  });
+  assert.deepEqual(p.price_tiers, price_tiers);
+  const { class_id } = await proposals.approveProposal(boss(), p.id);
+  assert.deepEqual(byId('classes', class_id).price_tiers, price_tiers);
+});
+
+test('migration: data saved before dynamic pricing is upgraded without losing anything', () => {
+  const db = structuredClone(getDb());
+  delete db.meta.schema_version;
+  for (const c of db.classes) delete c.price_tiers;
+  for (const p of db.proposals) delete p.price_tiers;
+  const before = JSON.stringify({ users: db.users, bookings: db.bookings, sessions: db.sessions, tx: db.credit_transactions });
+  assert.deepEqual(migrate(db), [1, 2]);
+  assert.equal(db.meta.schema_version, SCHEMA_VERSION);
+  assert.ok(db.classes.every((c) => Array.isArray(c.price_tiers)));
+  assert.ok(db.proposals.every((p) => Array.isArray(p.price_tiers)));
+  assert.equal(JSON.stringify({ users: db.users, bookings: db.bookings, sessions: db.sessions, tx: db.credit_transactions }), before);
+  assert.deepEqual(migrate(db), [], 'running again changes nothing');
+  // Seeded data already has the latest shape, including the Power Flow demo tiers.
+  assert.equal(getDb().meta.schema_version, SCHEMA_VERSION);
+  assert.equal(getDb().classes.find((c) => c.title === 'Power Flow').price_tiers.length, 2);
 });

@@ -46,6 +46,8 @@ erDiagram
         int duration_min
         int capacity "default for new sessions"
         int credit_cost "base price"
+        jsonb price_tiers "dynamic pricing (002)"
+        jsonb schedule "weekly schedule, null = none (003)"
         text status "active | archived"
         int proposal_id FK
         text created_by FK "admin email"
@@ -98,6 +100,7 @@ erDiagram
         int duration_min
         int capacity
         int credit_cost
+        jsonb price_tiers
         timestamptz first_session_at
         int weekly_repeats
         text status "pending | approved | rejected"
@@ -113,5 +116,6 @@ erDiagram
 - **Users are keyed by email.** `users.email` is the primary key, and everything a user creates or owns points back to it: `bookings.member_email`, `credit_transactions.member_email`, `proposals.instructor_email`, `classes.instructor_email`, and `created_by` / `reviewed_by` for admin actions.
 - **Passwords are plain text** on purpose: it's a student prototype. Sign-up only checks the email isn't already taken.
 - **Credits** are stored as a running balance on `users.credits` *and* as an append-only ledger in `credit_transactions`. The balance always equals the sum of the member's ledger deltas, and the tests check this.
-- **Price** of a session is `coalesce(sessions.credit_override, classes.credit_cost)`. The rule-based dynamic pricing planned for week 5 will write to `credit_override`.
+- **Price** of the next spot in a session is `sessions.credit_override` if set; otherwise the highest of the class's `price_tiers` (jsonb, `[{"at_percent": 50, "credits": 7}, ...]`, migration 002) whose `at_percent` the session's current fill has reached; otherwise `classes.credit_cost`. What a member actually paid is fixed in `bookings.credits_spent`, so refunds and reports never depend on the current price. Proposals carry `price_tiers` too and pass them to the class on approval.
+- **Weekly schedules**: `classes.schedule` (migration 003) is `{"days": [1, 3], "time": "07:00", "until": "YYYY-MM-DD" | null, "generated_through": timestamp | null}` in New York time. The app adds the class's sessions up to 14 days ahead, only after `generated_through`, so a session the studio cancelled or moved is never put back.
 - **ZIP filtering**: a class matches a ZIP when its location's `zip` equals it or the location's `zip_tags` contain it.

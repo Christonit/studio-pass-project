@@ -3,6 +3,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useAttempt, useDialog } from '@/components/Providers';
 import { DisciplineBadge, Empty, LevelBadge, Loading, PageHead, StatusBadge } from '@/components/ui';
+import { describeTiers } from '@/components/PriceTiers';
 import { api } from '@/lib/client/api';
 import { credits, fmtDate, fmtDateTime, plural } from '@/lib/client/format';
 
@@ -124,6 +125,12 @@ export default function AdminProposalsPage() {
                 <dd>
                   {p.duration_min} min · {p.capacity} spots · {credits(p.credit_cost)}
                 </dd>
+                {p.price_tiers?.length > 0 && (
+                  <>
+                    <dt>Dynamic pricing</dt>
+                    <dd>{describeTiers(p.price_tiers)}</dd>
+                  </>
+                )}
               </dl>
               {p.admin_note && (
                 <div className={`notice ${p.status === 'rejected' ? 'danger' : ''} small`}>
