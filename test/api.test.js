@@ -692,3 +692,100 @@ test('seed: class times are New York times even on a UTC server', () => {
     else process.env.TZ = original;
   }
 });
+
+// --- Weekly schedules ---------------------------------------------------------
+
+const schedule = await import('../lib/server/services/schedule.js');
+const DAY = 86400_000;
+const upcomingOf = (classId) =>
+  getDb().sessions.filter((s) => s.class_id === classId && s.status === 'scheduled' && new Date(s.starts_at) > clock.now());
+const nyClock = (iso) =>
+  new Date(iso).toLocaleString('en-US', { timeZone: 'America/New_York', weekday: 'short', hour: 'numeric', minute: '2-digit' });
+
+test('schedule: members still see classes weeks after the data was seeded', async () => {
+  const later = new Date(Date.now() + 30 * DAY);
+  clock.now = () => later;
+  assert.equal((await catalog.searchSessions({ days: 7 })).length, 0); // nothing rolled yet
+  schedule.rollSessions({ force: true });
+  const week = await catalog.searchSessions({ days: 7 });
+  assert.ok(week.length >= 8, `expected a full week of classes, got ${week.length}`);
+  const sunrise = getDb().classes.find((c) => c.title === 'Sunrise Vinyasa');
+  for (const s of upcomingOf(sunrise.id)) assert.match(nyClock(s.starts_at), /^(Mon|Wed|Fri) 7:00 AM$/);
+  const last = upcomingOf(sunrise.id).map((s) => s.starts_at).sort().at(-1);
+  assert.ok(new Date(last) - later <= 15 * DAY);
+});
+
+test('schedule: rolling twice adds nothing and a cancelled session is not put back', async () => {
+  const later = new Date(Date.now() + 10 * DAY);
+  clock.now = () => later;
+  schedule.rollSessions({ force: true });
+  const count = getDb().sessions.length;
+  assert.equal(schedule.rollSessions({ force: true }), 0);
+  assert.equal(getDb().sessions.length, count);
+  const next = getDb().sessions.find((s) => new Date(s.starts_at) > later && s.status === 'scheduled');
+  await admin.cancelSession(next.id, { reason: 'Studio closed' });
+  schedule.rollSessions({ force: true });
+  const sameDay = getDb().sessions.filter((s) => s.class_id === next.class_id && s.starts_at === next.starts_at);
+  assert.equal(sameDay.length, 1);
+  assert.equal(sameDay[0].status, 'cancelled');
+});
+
+test('schedule: archived classes stop getting sessions', async () => {
+  const sunrise = getDb().classes.find((c) => c.title === 'Sunrise Vinyasa');
+  await admin.updateClass(sunrise.id, { status: 'archived' });
+  const before = getDb().sessions.filter((s) => s.class_id === sunrise.id).length;
+  clock.now = () => new Date(Date.now() + 20 * DAY);
+  schedule.rollSessions({ force: true });
+  assert.equal(getDb().sessions.filter((s) => s.class_id === sunrise.id).length, before);
+});
+
+test('schedule: data saved before schedules existed gets one inferred from its sessions', async () => {
+  for (const c of getDb().classes) delete c.schedule;
+  const later = new Date(Date.now() + 25 * DAY);
+  clock.now = () => later;
+  schedule.rollSessions({ force: true });
+  const power = getDb().classes.find((c) => c.title === 'Power Flow');
+  assert.deepEqual(power.schedule.days, [2, 4, 6]);
+  assert.equal(power.schedule.time, '18:30');
+  assert.ok(upcomingOf(power.id).length >= 5);
+  const barre = getDb().classes.find((c) => c.title === 'Barre Burn'); // came from a 12-week proposal
+  assert.match(barre.schedule.until, /^\d{4}-\d{2}-\d{2}$/);
+});
+
+test('schedule: admin creates a weekly class and members can book it right away', async () => {
+  const c = await admin.createClass(boss(), {
+    title: 'Dance Cardio', discipline: 'Dance', level: 'Beginner', location_id: 2,
+    duration_min: 45, capacity: 20, credit_cost: 2, instructor_email: 'priya@studiopass.test',
+    schedule: { days: [2, 4], time: '19:15' },
+  });
+  assert.deepEqual(c.schedule, { days: [2, 4], time: '19:15', until: null });
+  const found = await catalog.searchSessions({ class_id: c.id, days: 14 });
+  assert.ok(found.length >= 3);
+  for (const s of found) assert.match(nyClock(s.starts_at), /^(Tue|Thu) 7:15 PM$/);
+  await rejects(admin.createClass(boss(), { ...c, location_id: 2, instructor_email: 'priya@studiopass.test', schedule: { days: [], time: '19:15' } }), 400);
+  await rejects(admin.createClass(boss(), { ...c, location_id: 2, instructor_email: 'priya@studiopass.test', schedule: { days: [1], time: '25:00' } }), 400);
+});
+
+test('schedule: changing the days fills the new days without doubling existing ones', async () => {
+  const yin = getDb().classes.find((c) => c.title === 'Restorative Yin'); // Sun + Wed
+  await admin.updateClass(yin.id, { schedule: { days: [0, 3, 5], time: '19:30' } });
+  const days = upcomingOf(yin.id).map((s) => nyClock(s.starts_at).slice(0, 3));
+  assert.ok(days.includes('Fri'));
+  const perDay = new Map();
+  for (const s of upcomingOf(yin.id)) {
+    const d = new Date(s.starts_at).toLocaleDateString('en-US', { timeZone: 'America/New_York' });
+    perDay.set(d, (perDay.get(d) ?? 0) + 1);
+  }
+  assert.ok([...perDay.values()].every((n) => n === 1));
+});
+
+test('schedule: an approved proposal runs for the proposed weeks only', async () => {
+  const p = getDb().proposals.find((x) => x.status === 'pending');
+  const { class_id } = await proposals.approveProposal(boss(), p.id);
+  const cls = byId('classes', class_id);
+  assert.ok(cls.schedule.until);
+  const count = getDb().sessions.filter((s) => s.class_id === class_id).length;
+  clock.now = () => new Date(Date.now() + (p.weekly_repeats + 2) * 7 * DAY);
+  schedule.rollSessions({ force: true });
+  assert.equal(getDb().sessions.filter((s) => s.class_id === class_id).length, count);
+});

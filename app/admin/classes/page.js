@@ -6,13 +6,34 @@ import { api } from '@/lib/client/api';
 import { credits, fmtDateTime, fromLocalInput, plural, toLocalInput } from '@/lib/client/format';
 
 const num = (v) => (v === '' || v === undefined ? undefined : Number(v));
-const classBody = (f) => ({
-  ...f,
-  location_id: num(f.location_id),
-  duration_min: num(f.duration_min),
-  capacity: num(f.capacity),
-  credit_cost: num(f.credit_cost),
-});
+const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+// Day checkboxes are named day_0 … day_6 so the form object keeps each one.
+function scheduleBody(f) {
+  const days = WEEKDAYS.map((_, i) => i).filter((i) => f[`day_${i}`]);
+  if (!days.length && !f.schedule_time) return null;
+  return { days, time: f.schedule_time, until: f.schedule_until || null };
+}
+const classBody = (f) => {
+  const body = {
+    ...f,
+    location_id: num(f.location_id),
+    duration_min: num(f.duration_min),
+    capacity: num(f.capacity),
+    credit_cost: num(f.credit_cost),
+    schedule: scheduleBody(f),
+  };
+  for (const key of Object.keys(body)) if (/^day_\d$|^schedule_/.test(key)) delete body[key];
+  return body;
+};
+
+/** "Mon, Wed, Fri · 7:00 AM" (studio time). */
+function describeSchedule(s) {
+  if (!s) return null;
+  const [h, m] = s.time.split(':').map(Number);
+  const time = `${h % 12 || 12}:${String(m).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}`;
+  return `${s.days.map((d) => WEEKDAYS[d]).join(', ')} · ${time}`;
+}
 const sessionBody = (f) => ({
   starts_at: fromLocalInput(f.starts_at),
   capacity: num(f.capacity),
@@ -116,6 +137,30 @@ export default function AdminClassesPage() {
         <span>Base price (credits)</span>
         <input className="input" type="number" name="credit_cost" min={1} max={meta.rules.maxCredits} required defaultValue={c.credit_cost ?? 2} />
       </label>
+      <fieldset className="field full schedule-fields">
+        <span>Repeats every week on</span>
+        <div className="weekday-picker">
+          {WEEKDAYS.map((d, i) => (
+            <label key={d}>
+              <input type="checkbox" name={`day_${i}`} defaultChecked={c.schedule?.days.includes(i) ?? false} />
+              <span>{d}</span>
+            </label>
+          ))}
+        </div>
+        <small>
+          Sessions are added automatically {meta.rules.scheduleAheadDays} days ahead. Leave every day unticked to schedule
+          sessions by hand.
+        </small>
+      </fieldset>
+      <label className="field">
+        <span>Start time (New York)</span>
+        <input className="input" type="time" name="schedule_time" step={300} defaultValue={c.schedule?.time ?? ''} />
+      </label>
+      <label className="field">
+        <span>Last day (optional)</span>
+        <input className="input" type="date" name="schedule_until" defaultValue={c.schedule?.until ?? ''} />
+        <small>Blank = keeps running.</small>
+      </label>
       <label className="field full">
         <span>Description</span>
         <textarea className="textarea" name="description" maxLength={500} defaultValue={c.description ?? ''} />
@@ -197,7 +242,7 @@ export default function AdminClassesPage() {
     if (!form) return;
     const res = await attempt(
       () => api('/admin/classes', { method: 'POST', body: classBody(form) }),
-      'Class created. Add sessions to put it on the schedule.',
+      form.schedule_time ? 'Class created and sessions scheduled.' : 'Class created. Add sessions to put it on the schedule.',
     );
     if (res) {
       await loadClasses();
@@ -337,7 +382,7 @@ export default function AdminClassesPage() {
             <Empty title="Pick a class" />
           ) : (
             <div className="stack">
-              <form className="card stack" key={`${cls.id}-${cls.title}-${cls.status}`} onSubmit={saveClass}>
+              <form className="card stack" key={`${cls.id}-${cls.title}-${cls.status}-${JSON.stringify(cls.schedule)}`} onSubmit={saveClass}>
                 <div className="card-head" style={{ margin: 0 }}>
                   <div className="row" style={{ gap: 8 }}>
                     <h2>{cls.title}</h2>
@@ -351,6 +396,14 @@ export default function AdminClassesPage() {
                   <DisciplineBadge discipline={cls.discipline} />
                   <LevelBadge level={cls.level} />
                   {cls.proposal_id && <span className="badge">From proposal #{cls.proposal_id}</span>}
+                  {cls.schedule ? (
+                    <span className="badge">
+                      Weekly: {describeSchedule(cls.schedule)}
+                      {cls.schedule.until && ` · until ${cls.schedule.until}`}
+                    </span>
+                  ) : (
+                    <span className="badge orange">No weekly schedule</span>
+                  )}
                 </div>
                 {classFields(cls)}
                 <div className="row">
