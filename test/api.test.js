@@ -459,6 +459,198 @@ test('reports: discipline breakdown stays safe when nothing was redeemed', async
   assert.equal(empty.summary.credits_earned, 0);
 });
 
+const shareOf = (part, whole) => (whole ? Math.round((part / whole) * 1000) / 10 : null);
+
+function proposalsInPeriod(days) {
+  const db = getDb();
+  const now = clock.now();
+  const from = days === 'all' ? null : new Date(now.getTime() - Number(days) * 86400_000);
+  return db.proposals.filter((p) => {
+    const created = new Date(p.created_at);
+    return created <= now && (!from || created >= from);
+  });
+}
+
+function heldByOrigin(days) {
+  const db = getDb();
+  const now = clock.now();
+  const from = days === 'all' ? null : new Date(now.getTime() - Number(days) * 86400_000);
+  const classes = new Map(db.classes.map((c) => [c.id, c]));
+  const out = {
+    instructor: { sessions: 0, capacity: 0, spots: 0, attended: 0, credits: 0 },
+    admin: { sessions: 0, capacity: 0, spots: 0, attended: 0, credits: 0 },
+  };
+  for (const s of db.sessions) {
+    const start = new Date(s.starts_at);
+    if (s.status !== 'scheduled' || start > now || (from && start < from)) continue;
+    const key = classes.get(s.class_id)?.proposal_id != null ? 'instructor' : 'admin';
+    const rows = db.bookings.filter((b) => b.session_id === s.id);
+    const bucket = out[key];
+    bucket.sessions += 1;
+    bucket.capacity += s.capacity;
+    bucket.spots += rows.filter((b) => ACTIVE_BOOKING.has(b.status)).length;
+    bucket.attended += rows.filter((b) => b.status === 'attended').length;
+    bucket.credits += rows.reduce((n, b) => n + b.credits_spent - b.refunded_credits, 0);
+  }
+  return out;
+}
+
+test('reports: proposal funnel matches submissions in each period', async () => {
+  for (const days of ['7', '30', '90', 'all']) {
+    const r = await reports.getReports({ days });
+    const rows = proposalsInPeriod(days);
+    const count = (status) => rows.filter((p) => p.status === status).length;
+    assert.equal(r.funnel.submitted, rows.length);
+    assert.equal(r.funnel.approved, count('approved'));
+    assert.equal(r.funnel.pending, count('pending'));
+    assert.equal(r.funnel.rejected, count('rejected'));
+    assert.equal(r.funnel.approved + r.funnel.pending + r.funnel.rejected, r.funnel.submitted);
+    assert.equal(r.funnel.approval_rate, shareOf(count('approved'), rows.length));
+    assert.deepEqual(
+      r.funnel.statuses.map((s) => s.status),
+      ['approved', 'pending', 'rejected'],
+    );
+    for (const row of r.funnel.statuses) {
+      assert.equal(row.count, count(row.status));
+      assert.equal(row.share_pct, shareOf(row.count, rows.length));
+    }
+  }
+  const all = await reports.getReports({ days: 'all' });
+  assert.ok(all.funnel.submitted > 0);
+  assert.ok(all.funnel.approved > 0 && all.funnel.pending > 0 && all.funnel.rejected > 0);
+});
+
+test('reports: funnel and origins stay empty when nothing is in the period', async () => {
+  clock.now = () => new Date('2000-01-01T00:00:00Z');
+  const empty = await reports.getReports({ days: '30' });
+  assert.equal(empty.funnel.submitted, 0);
+  assert.equal(empty.funnel.approved, 0);
+  assert.equal(empty.funnel.pending, 0);
+  assert.equal(empty.funnel.rejected, 0);
+  assert.equal(empty.funnel.approval_rate, null);
+  assert.ok(empty.funnel.statuses.every((s) => s.count === 0 && s.share_pct === null));
+  assert.equal(empty.origins.length, 2);
+  assert.ok(empty.origins.every((o) => o.sessions === 0 && o.spots_filled === 0 && o.attended === 0 && o.credits === 0 && o.utilization_pct === null));
+});
+
+test('reports: scheduling origin follows proposal_id and reconciles with the summary', async () => {
+  for (const days of ['7', '30', '90', 'all']) {
+    const r = await reports.getReports({ days });
+    const expected = heldByOrigin(days);
+    assert.deepEqual(
+      r.origins.map((o) => o.origin),
+      ['instructor', 'admin'],
+    );
+    let spots = 0;
+    let capacity = 0;
+    let credits = 0;
+    for (const row of r.origins) {
+      const exp = expected[row.origin];
+      assert.equal(row.sessions, exp.sessions);
+      assert.equal(row.capacity, exp.capacity);
+      assert.equal(row.spots_filled, exp.spots);
+      assert.equal(row.attended, exp.attended);
+      assert.ok(row.attended <= row.spots_filled);
+      assert.equal(row.credits, exp.credits);
+      assert.equal(row.utilization_pct, shareOf(exp.spots, exp.capacity));
+      spots += row.spots_filled;
+      capacity += row.capacity;
+      credits += row.credits;
+    }
+    assert.equal(spots, r.summary.visits);
+    assert.equal(credits, r.summary.credits_earned);
+    assert.equal(shareOf(spots, capacity), r.summary.fill_pct);
+  }
+  const all = await reports.getReports({ days: 'all' });
+  assert.ok(all.origins.every((o) => o.sessions > 0));
+});
+
+test('reports: marking attendance raises attendance and leaves spots filled unchanged', async () => {
+  const db = getDb();
+  const now = clock.now();
+  const heldIds = new Set(db.sessions.filter((s) => s.status === 'scheduled' && new Date(s.starts_at) <= now).map((s) => s.id));
+  const booking = db.bookings.find((b) => b.status === 'booked' && heldIds.has(b.session_id));
+  assert.ok(booking);
+  const before = await reports.getReports({ days: 'all' });
+  booking.status = 'attended';
+  const after = await reports.getReports({ days: 'all' });
+  assert.equal(after.summary.attended, before.summary.attended + 1);
+  assert.equal(after.summary.visits, before.summary.visits);
+  for (const row of after.origins) {
+    const prev = before.origins.find((o) => o.origin === row.origin);
+    assert.equal(row.spots_filled, prev.spots_filled);
+    assert.ok(row.attended <= row.spots_filled);
+  }
+  assert.equal(
+    after.origins.reduce((n, o) => n + o.attended, 0),
+    before.origins.reduce((n, o) => n + o.attended, 0) + 1,
+  );
+});
+
+test('reports: created_by does not change scheduling origin', async () => {
+  const db = getDb();
+  const before = await reports.getReports({ days: 'all' });
+  const proposed = db.classes.find((c) => c.proposal_id != null);
+  const scheduled = db.classes.find((c) => c.proposal_id == null);
+  assert.ok(proposed && scheduled);
+  proposed.created_by = 'admin@studiopass.test';
+  scheduled.created_by = 'priya@studiopass.test';
+  assert.deepEqual((await reports.getReports({ days: 'all' })).origins, before.origins);
+});
+
+test('reports: cancelling instructor sessions zeroes that origin and keeps refunds consistent', async () => {
+  const db = getDb();
+  const before = await reports.getReports({ days: 'all' });
+  const proposedIds = new Set(db.classes.filter((c) => c.proposal_id != null).map((c) => c.id));
+  assert.ok(proposedIds.size > 0);
+  for (const s of db.sessions) if (proposedIds.has(s.class_id)) s.status = 'cancelled';
+  const after = await reports.getReports({ days: 'all' });
+  const instructor = after.origins.find((o) => o.origin === 'instructor');
+  const adminRow = after.origins.find((o) => o.origin === 'admin');
+  assert.equal(instructor.sessions, 0);
+  assert.equal(instructor.spots_filled, 0);
+  assert.equal(instructor.attended, 0);
+  assert.equal(instructor.credits, 0);
+  assert.equal(instructor.utilization_pct, null);
+  assert.ok(adminRow.sessions > 0);
+  assert.equal(
+    after.origins.reduce((n, o) => n + o.spots_filled, 0),
+    after.summary.visits,
+  );
+  assert.equal(
+    after.origins.reduce((n, o) => n + o.credits, 0),
+    after.summary.credits_earned,
+  );
+
+  const now = clock.now();
+  const heldAdmin = new Set(
+    db.sessions
+      .filter((s) => s.status === 'scheduled' && new Date(s.starts_at) <= now && !proposedIds.has(s.class_id))
+      .map((s) => s.id),
+  );
+  const kept = db.bookings.find((b) => ACTIVE_BOOKING.has(b.status) && b.credits_spent > 0 && heldAdmin.has(b.session_id));
+  assert.ok(kept);
+  const spent = kept.credits_spent;
+  const spotsBefore = after.summary.visits;
+  const creditsBefore = after.summary.credits_earned;
+  kept.status = 'cancelled';
+  kept.refunded_credits = 0;
+  const late = await reports.getReports({ days: 'all' });
+  assert.equal(late.summary.visits, spotsBefore - 1);
+  assert.equal(late.summary.credits_earned, creditsBefore);
+  assert.equal(
+    late.origins.reduce((n, o) => n + o.credits, 0),
+    late.summary.credits_earned,
+  );
+  kept.refunded_credits = spent;
+  const refunded = await reports.getReports({ days: 'all' });
+  assert.equal(refunded.summary.credits_earned, creditsBefore - spent);
+  assert.equal(
+    refunded.origins.reduce((n, o) => n + o.credits, 0),
+    refunded.summary.credits_earned,
+  );
+});
+
 test('reports: a new purchase shows up as revenue; bad periods are rejected', async () => {
   const before = (await reports.getReports({ days: '7' })).summary.revenue_usd;
   await credits.purchasePackage(casey(), 2);
