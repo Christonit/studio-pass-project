@@ -1,6 +1,9 @@
 -- StudioPass — undo migration 001. DELETES ALL STUDIOPASS TABLES AND THEIR DATA.
 begin;
 
+drop table if exists schema_migrations; -- kept by scripts/db-apply.js
+drop function if exists studiopass_valid_price_tiers(jsonb); -- from migration 002
+
 alter table if exists proposals drop constraint if exists proposals_class_id_fkey;
 
 drop table if exists credit_transactions;

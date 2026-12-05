@@ -140,6 +140,9 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .weekday-picker input:focus-visible + span { box-shadow: 0 0 0 3px var(--teal-soft); border-color: var(--teal); }
 @media (max-width: 560px) { .form-grid { grid-template-columns: minmax(0, 1fr); } }
 .filters { display: grid; grid-template-columns: 2fr repeat(4, minmax(0, 1fr)) auto; gap: 12px; align-items: end; }
+.filters-range { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(2, minmax(0, 200px)) 1fr; gap: 12px; align-items: end; }
+.filters-range p { margin: 0 0 12px; }
+@media (max-width: 980px) { .filters-range { grid-template-columns: repeat(2, minmax(0, 1fr)); } .filters-range p { grid-column: 1 / -1; margin: 0; } }
 @media (max-width: 980px) { .filters { grid-template-columns: repeat(2, minmax(0, 1fr)); } .filters .full { grid-column: 1 / -1; } }
 
 /* --- Badges -------------------------------------------------------------- */
@@ -213,6 +216,19 @@ button, input, select, textarea { font: inherit; color: inherit; }
 .kv dd { margin: 0; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; background: var(--surface); font-variant-numeric: tabular-nums; }
+.chip.removable { display: inline-flex; align-items: center; gap: 4px; padding-right: 4px; background: var(--teal-soft); border-color: transparent; color: var(--teal-dark); }
+.chip.removable button { border: 0; background: none; color: inherit; width: 18px; height: 18px; border-radius: 999px; cursor: pointer; font-size: 15px; line-height: 1; padding: 0; }
+.chip.removable button:hover { background: rgba(0, 0, 0, 0.08); }
+
+/* --- ZIP picker ----------------------------------------------------------- */
+.zip-picker { position: relative; }
+.zip-picker-box { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 42px; padding: 6px 8px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface); cursor: text; }
+.zip-picker-box:focus-within { border-color: var(--teal); box-shadow: 0 0 0 3px var(--teal-soft); }
+.zip-picker-input { flex: 1; min-width: 120px; border: 0; outline: 0; background: transparent; font: inherit; font-size: 16px; padding: 4px; }
+@media (min-width: 761px) { .zip-picker-input { font-size: 14px; } }
+.zip-picker-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); max-height: 200px; overflow-y: auto; margin: 0; padding: 4px; list-style: none; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); box-shadow: 0 8px 24px rgba(31, 42, 48, 0.14); }
+.zip-picker-list li { display: flex; justify-content: space-between; gap: 12px; padding: 7px 10px; border-radius: 8px; cursor: pointer; font-variant-numeric: tabular-nums; }
+.zip-picker-list li.active { background: var(--teal-soft); }
 .package { display: grid; gap: 10px; align-content: start; }
 .package .stat { color: var(--teal); }
 .package.featured { border-color: var(--orange); box-shadow: 0 0 0 1px var(--orange), var(--shadow); }

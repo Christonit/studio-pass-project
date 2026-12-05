@@ -127,6 +127,39 @@ test('capacity is enforced', async () => {
   await rejects(bookings.bookSession(taylor(), s.id), 409);
 });
 
+test('cannot book two classes that overlap in time', async () => {
+  const me = taylor();
+  const s1 = openSession({ notBookedBy: me });
+  await bookings.bookSession(me, s1.id);
+  // A different class starting halfway through s1.
+  const cls = getDb().classes.find((c) => c.id !== s1.class_id && c.status === 'active');
+  const start = new Date(s1.starts_at).getTime() + 30 * 60_000;
+  const s2 = { id: 999_001, class_id: cls.id, starts_at: new Date(start).toISOString(), status: 'scheduled', capacity: 10, credit_override: null };
+  getDb().sessions.push(s2);
+  await rejects(bookings.bookSession(me, s2.id), 409);
+
+  // Back-to-back is fine.
+  const dur = byId('classes', s1.class_id).duration_min;
+  s2.starts_at = new Date(new Date(s1.starts_at).getTime() + dur * 60_000).toISOString();
+  await bookings.bookSession(me, s2.id);
+});
+
+test('seed: no member has overlapping active bookings', () => {
+  const db = getDb();
+  const span = (b) => {
+    const s = byId('sessions', b.session_id);
+    const t = new Date(s.starts_at).getTime();
+    return [t, t + byId('classes', s.class_id).duration_min * 60_000];
+  };
+  const active = db.bookings.filter((b) => b.status !== 'cancelled');
+  for (const a of active) for (const b of active) {
+    if (a.id >= b.id || a.member_email !== b.member_email) continue;
+    const [as, ae] = span(a);
+    const [bs, be] = span(b);
+    assert.ok(!(as < be && bs < ae), `${a.member_email}: bookings ${a.id} and ${b.id} overlap`);
+  }
+});
+
 test('cancel 12h+ before refunds; late cancel does not', async () => {
   const me = taylor();
   const b1 = await bookings.bookSession(me, openSession({ notBookedBy: me }).id);
@@ -176,6 +209,23 @@ test('filter by discipline, level and ZIP tag', async () => {
   assert.ok(yoga.length && yoga.every((s) => s.class.discipline === 'Yoga' && s.class.level === 'Beginner'));
   const byTag = await catalog.searchSessions({ zip: '11249' });
   assert.ok(byTag.length && byTag.every((s) => s.location.neighborhood === 'Williamsburg'));
+});
+
+test('filter by a date range of studio days', async () => {
+  const { studioDate } = await import('../lib/server/time.js');
+  const all = await catalog.searchSessions({});
+  const day = studioDate(all[all.length - 1].starts_at);
+  const oneDay = await catalog.searchSessions({ from: day });
+  assert.ok(oneDay.length && oneDay.every((s) => studioDate(s.starts_at) === day));
+  assert.deepEqual(oneDay, await catalog.searchSessions({ from: day, to: day, days: '1' })); // range wins over days
+
+  const first = studioDate(all[0].starts_at);
+  const range = await catalog.searchSessions({ from: first, to: day });
+  assert.equal(range.length, all.length);
+
+  await rejects(catalog.searchSessions({ from: day, to: first }), 400);
+  await rejects(catalog.searchSessions({ from: '12/25/2026' }), 400);
+  assert.equal((await catalog.searchSessions({ from: '2099-01-25' })).length, 0);
 });
 
 // --- Proposals + admin ----------------------------------------------------------------
