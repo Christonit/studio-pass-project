@@ -18,7 +18,7 @@ import postgres from 'postgres';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 // In order. Each has an undo file next to it: <name>_down.sql.
-const MIGRATIONS = ['001_init', '002_dynamic_pricing'];
+const MIGRATIONS = ['001_init', '002_dynamic_pricing', '003_class_schedules'];
 const up = (name) => `db/migrations/${name}.sql`;
 const downFiles = () => [...MIGRATIONS].reverse().map((name) => `db/migrations/${name}_down.sql`);
 

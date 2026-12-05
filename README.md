@@ -122,6 +122,8 @@ The `db/` folder sets up a real, free Postgres database with the same tables and
 | [`db/seed.sql`](db/seed.sql) | Optional demo data (the same accounts, classes and bookings as the app). Run after the migration. |
 | [`db/migrations/001_init_down.sql`](db/migrations/001_init_down.sql) | Undo: **drops every StudioPass table and its data.** |
 | [`db/migrations/002_dynamic_pricing_down.sql`](db/migrations/002_dynamic_pricing_down.sql) | Undo 002: drops the price tiers. |
+| [`db/migrations/003_class_schedules.sql`](db/migrations/003_class_schedules.sql) | Adds `classes.schedule` (weekly schedule) and fills it in for existing classes from their sessions. |
+| [`db/migrations/003_class_schedules_down.sql`](db/migrations/003_class_schedules_down.sql) | Undo 003: drops the schedules. |
 
 Each file runs inside a transaction, so a failure leaves the database unchanged. They were tested on PostgreSQL 17.
 

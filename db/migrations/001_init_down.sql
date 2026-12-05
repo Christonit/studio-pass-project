@@ -14,5 +14,6 @@ drop table if exists credit_packages;
 drop table if exists locations;
 drop table if exists users;
 drop function if exists studiopass_valid_price_tiers(jsonb); -- from migration 002
+drop function if exists studiopass_valid_schedule(jsonb);    -- from migration 003
 
 commit;

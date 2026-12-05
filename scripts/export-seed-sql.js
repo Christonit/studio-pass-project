@@ -16,17 +16,17 @@ const TABLES = [
   ['credit_packages', ['id', 'name', 'credits', 'price_usd', 'active']],
   // class_id is filled in after classes exist (the two tables point at each other).
   ['proposals', ['id', 'instructor_email', 'title', 'discipline', 'level', 'description', 'location_id', 'duration_min', 'capacity', 'credit_cost', 'price_tiers', 'first_session_at', 'weekly_repeats', 'status', 'admin_note', 'reviewed_by', 'reviewed_at', 'created_at']],
-  ['classes', ['id', 'title', 'discipline', 'level', 'description', 'instructor_email', 'location_id', 'duration_min', 'capacity', 'credit_cost', 'price_tiers', 'status', 'proposal_id', 'created_by', 'created_at']],
+  ['classes', ['id', 'title', 'discipline', 'level', 'description', 'instructor_email', 'location_id', 'duration_min', 'capacity', 'credit_cost', 'price_tiers', 'schedule', 'status', 'proposal_id', 'created_by', 'created_at']],
   ['sessions', ['id', 'class_id', 'starts_at', 'capacity', 'credit_override', 'status', 'cancel_reason', 'created_at']],
   ['bookings', ['id', 'session_id', 'member_email', 'status', 'credits_spent', 'refunded_credits', 'created_at', 'cancelled_at']],
   ['credit_transactions', ['id', 'member_email', 'delta', 'type', 'package_id', 'booking_id', 'amount_usd', 'note', 'created_at']],
 ];
 
 const quote = (s) => `'${String(s).replaceAll("'", "''")}'`;
-const JSONB_COLUMNS = new Set(['price_tiers']);
+const JSONB_COLUMNS = new Set(['price_tiers', 'schedule']);
 function literal(value, column) {
-  if (JSONB_COLUMNS.has(column)) return `${quote(JSON.stringify(value ?? []))}::jsonb`;
   if (value === null || value === undefined) return 'null';
+  if (JSONB_COLUMNS.has(column)) return `${quote(JSON.stringify(value))}::jsonb`;
   if (typeof value === 'boolean') return value ? 'true' : 'false';
   if (typeof value === 'number') return String(value);
   if (Array.isArray(value)) return value.length ? `array[${value.map(quote).join(', ')}]::text[]` : `'{}'::text[]`;
